@@ -1,0 +1,183 @@
+from datetime import timedelta
+from pathlib import Path
+
+import environ
+from corsheaders.defaults import default_headers
+
+BASE_DIR = Path(__file__).resolve().parent.parent  # backend/
+
+# Mọi cấu hình của backend chỉ đọc từ backend/.env (mẫu: .env.example). Không phụ thuộc file ngoài thư mục backend.
+env = environ.Env()
+environ.Env.read_env(BASE_DIR / ".env")
+
+BACKEND_PORT = env.int("BACKEND_PORT", default=4020)  # cổng mặc định của `manage.py runserver`
+# URL các app gọi tới backend (CORS / CSRF / redirect URI OAuth suy ra từ đây)
+FRONTEND_URL = env("FRONTEND_URL", default="http://localhost:4022")
+ADMIN_URL = env("ADMIN_URL", default="http://localhost:4021")
+# NewFrontend/: app công ty viết lại (giao diện theo biến của từng công ty), dùng chung OAuth client với frontend/
+NEW_FRONTEND_URL = env("NEW_FRONTEND_URL", default="http://localhost:4023")
+
+SECRET_KEY = env("SECRET_KEY", default="dev-insecure-change-me")
+DEBUG = env.bool("DEBUG", default=False)
+ALLOWED_HOSTS = env.list("ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
+
+INSTALLED_APPS = [
+    "daphne",  # runserver chạy ASGI (HTTP + WebSocket)
+    "django.contrib.admin",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    # third-party
+    "rest_framework",
+    "oauth2_provider",
+    "corsheaders",
+    "channels",
+    # local
+    "apps.core",
+    "apps.accounts",
+    "apps.companies",
+    "apps.workforce",
+    "apps.payroll",
+    "apps.approvals",
+    "apps.content",
+    "apps.chat",
+    "apps.office",
+    "apps.audit",
+    "apps.realtime",
+    "apps.console",
+    "apps.modules",
+    "apps.api",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "corsheaders.middleware.CorsMiddleware",
+    "apps.accounts.session.SplitSessionMiddleware",  # app công ty / app quản trị: cookie phiên riêng
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+ROOT_URLCONF = "config.urls"
+WSGI_APPLICATION = "config.wsgi.application"
+ASGI_APPLICATION = "config.asgi.application"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        "DIRS": [BASE_DIR / "templates"],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
+        },
+    },
+]
+
+# --- Database -------------------------------------------------------------
+DATABASES = {
+    "default": env.db(
+        "DATABASE_URL",
+        default="postgres://autojob:autojob@localhost:5432/autojob",
+    )
+}
+DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# --- Auth -----------------------------------------------------------------
+AUTH_USER_MODEL = "accounts.User"
+AUTHENTICATION_BACKENDS = ["apps.accounts.backends.CompanyBackend"]
+LOGIN_URL = "/accounts/login/"
+LOGIN_REDIRECT_URL = "/admin/"
+
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+]
+
+# Hai app hoàn toàn tách biệt: mỗi app một OAuth client, một trang đăng nhập, một loại tài khoản.
+# - frontend/ (client FRONTEND_OAUTH_CLIENT_ID): chỉ tài khoản công ty, chỉ gọi API công ty.
+# - admin/    (client ADMIN_OAUTH_CLIENT_ID):    chỉ quản trị nền tảng, chỉ gọi /api/console/.
+SESSION_COOKIE_NAME = "autojob_session"  # phiên đăng nhập của app công ty
+PLATFORM_SESSION_COOKIE_NAME = "autojob_admin_session"  # phiên của app quản trị + Django admin
+FRONTEND_OAUTH_CLIENT_ID = env("FRONTEND_OAUTH_CLIENT_ID", default="autojob-frontend")
+ADMIN_OAUTH_CLIENT_ID = env("ADMIN_OAUTH_CLIENT_ID", default="autojob-admin")
+
+OAUTH2_PROVIDER_ACCESS_TOKEN_MODEL = "oauth2_provider.AccessToken"  # cần khi model khác FK tới AccessToken
+OAUTH2_PROVIDER = {
+    "PKCE_REQUIRED": True,
+    "ACCESS_TOKEN_EXPIRE_SECONDS": int(timedelta(hours=1).total_seconds()),
+    "REFRESH_TOKEN_EXPIRE_SECONDS": int(timedelta(days=30).total_seconds()),
+    "ROTATE_REFRESH_TOKEN": True,
+    "SCOPES": {"read": "Đọc dữ liệu", "write": "Ghi dữ liệu"},
+    "DEFAULT_SCOPES": ["read", "write"],
+}
+
+REST_FRAMEWORK = {
+    "DEFAULT_AUTHENTICATION_CLASSES": [
+        "oauth2_provider.contrib.rest_framework.OAuth2Authentication",
+        "rest_framework.authentication.SessionAuthentication",
+    ],
+    "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"],
+    "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
+    "PAGE_SIZE": 50,
+    # Đăng nhập app admin ngay trên trang (POST /api/public/platform-login/): chặn dò mật khẩu theo IP
+    "DEFAULT_THROTTLE_RATES": {
+        "platform_login": env("PLATFORM_LOGIN_RATE", default="10/min"),  # theo IP
+        # theo IP — rộng hơn vì cả xưởng có thể chung 1 IP (wifi nhà máy) đăng nhập đầu ca
+        "company_login": env("COMPANY_LOGIN_RATE", default="60/min"),
+    },
+}
+
+# --- CORS / CSRF ----------------------------------------------------------
+CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[FRONTEND_URL, NEW_FRONTEND_URL, ADMIN_URL])
+CORS_ALLOW_HEADERS = (*default_headers, "x-company-key")
+CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[FRONTEND_URL, NEW_FRONTEND_URL, ADMIN_URL])
+
+# --- Channels -------------------------------------------------------------
+REDIS_URL = env("REDIS_URL", default="")
+if REDIS_URL:
+    CHANNEL_LAYERS = {
+        "default": {
+            "BACKEND": "channels_redis.core.RedisChannelLayer",
+            "CONFIG": {"hosts": [REDIS_URL]},
+        }
+    }
+else:
+    CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
+
+# --- I18N -----------------------------------------------------------------
+LANGUAGE_CODE = "vi"
+TIME_ZONE = "Asia/Ho_Chi_Minh"
+USE_I18N = True
+USE_TZ = True
+
+# --- Static / Files -------------------------------------------------------
+STATIC_URL = "/static/"
+STATIC_ROOT = BASE_DIR / "staticfiles"
+
+# Mỗi công ty một thư mục con: FILES_ROOT/<company.code>/...
+# Không public MEDIA qua web server; tải file qua API có kiểm tra quyền.
+MEDIA_ROOT = Path(env("FILES_ROOT", default=str(BASE_DIR.parent / "files")))
+MEDIA_URL = "/media/"
+FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
+DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
+
+# --- Security (production) -----------------------------------------------
+if not DEBUG:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+# Khoá tạm 1 tài khoản sau N lần đăng nhập sai trong cửa sổ thời gian (mọi IP) — apps/accounts/views.py LoginFailureGuard
+LOGIN_MAX_FAILURES = env.int("LOGIN_MAX_FAILURES", default=10)
+LOGIN_FAILURE_WINDOW = env.int("LOGIN_FAILURE_WINDOW", default=900)

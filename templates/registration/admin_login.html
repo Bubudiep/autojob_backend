@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Đăng nhập · AutoJob Admin</title>
+    <style>
+      body { font-family: system-ui, sans-serif; background: #0f172a; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+      form { background: #fff; padding: 2rem; border-radius: 16px; width: 340px; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+      h1 { font-size: 1.3rem; margin: 0 0 .25rem; }
+      p.sub { margin: 0 0 1.25rem; color: #64748b; font-size: .9rem; }
+      label { display: block; font-size: .85rem; margin: .8rem 0 .3rem; color: #334155; }
+      input { width: 100%; box-sizing: border-box; padding: .65rem .75rem; border: 1px solid #cbd5e1; border-radius: 10px; font-size: .95rem; }
+      input:focus { outline: 2px solid #0f172a; border-color: transparent; }
+      button { margin-top: 1.4rem; width: 100%; padding: .75rem; border: 0; border-radius: 10px; background: #0f172a; color: #fff; font-weight: 600; cursor: pointer; font-size: .95rem; }
+      .error { color: #b91c1c; font-size: .875rem; background: #fef2f2; padding: .5rem .75rem; border-radius: 8px; }
+    </style>
+  </head>
+  <body>
+    <form method="post">
+      {% csrf_token %}
+      <h1>AutoJob Admin</h1>
+      <p class="sub">Quản trị nền tảng</p>
+      {% if form.errors %}<p class="error">Sai tên đăng nhập hoặc mật khẩu, hoặc không phải tài khoản quản trị nền tảng.</p>{% endif %}
+      <label for="id_username">Tên đăng nhập</label>
+      <input id="id_username" name="username" value="{{ form.username.value|default_if_none:'' }}" autocomplete="username" required autofocus />
+      <label for="id_password">Mật khẩu</label>
+      <input id="id_password" type="password" name="password" autocomplete="current-password" required />
+      <input type="hidden" name="next" value="{{ next }}" />
+      <button type="submit">Đăng nhập</button>
+    </form>
+  </body>
+</html>

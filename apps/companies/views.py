@@ -1,0 +1,87 @@
+from django.http import FileResponse, Http404
+from rest_framework import mixins, viewsets
+from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
+from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .models import Company, CompanyFile
+from .serializers import CompanyFileSerializer, PublicCompanySerializer
+from apps.modules.access import RESOURCE_APPS, AppEnabled
+
+from .tenancy import CompanyScopedViewSetMixin, HasCompanyAccess
+
+
+class CompanyFileViewSet(
+    CompanyScopedViewSetMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.CreateModelMixin,
+    mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """File của công ty hiện tại (header X-Company-Key). Lưu tại files/<code>/<category>/..."""
+
+    queryset = CompanyFile.objects.select_related("uploaded_by")
+    permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
+    required_apps = RESOURCE_APPS["files"]
+    serializer_class = CompanyFileSerializer
+    parser_classes = [MultiPartParser, FormParser]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        category = self.request.query_params.get("category")
+        return qs.filter(category=category) if category else qs
+
+    def perform_create(self, serializer):
+        company = self.request.company
+        limit = company.max_storage_bytes
+        incoming = serializer.validated_data["file"].size
+        if limit is not None and company.storage_used_bytes() + incoming > limit:
+            raise ValidationError({"file": "Công ty đã dùng hết dung lượng của gói dịch vụ."})
+        serializer.save(company=company, uploaded_by=self.request.user)
+
+    @action(detail=True, methods=["get"])
+    def download(self, request, pk=None):
+        obj = self.get_object()  # đã lọc theo công ty → không tải được file công ty khác
+        try:
+            fh = obj.file.open("rb")
+        except FileNotFoundError as exc:
+            raise Http404("File không còn trên ổ đĩa.") from exc
+        inline = request.query_params.get("inline") in ("1", "true")
+        return FileResponse(fh, as_attachment=not inline, filename=obj.original_name)
+
+
+# --- Công khai (trang đăng nhập cần biết tên / logo công ty) -------------------
+class PublicCompanyView(APIView):
+    """GET /api/public/companies/<code>/ → tên, logo, ảnh nền (không lộ api_key)."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request, code):
+        company = Company.objects.filter(code=code.lower(), is_active=True).first()
+        if company is None:
+            raise Http404("Không tìm thấy công ty.")
+        return Response(PublicCompanySerializer(company, context={"request": request}).data)
+
+
+class PublicBrandingView(APIView):
+    """GET /api/public/companies/<code>/<logo|avatar|background>/ → ảnh thương hiệu."""
+
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def get(self, request, code, kind):
+        if kind not in ("logo", "avatar", "background"):
+            raise Http404()
+        company = Company.objects.filter(code=code.lower()).first()
+        image = getattr(company, kind, None) if company else None
+        if not image:
+            raise Http404()
+        try:
+            return FileResponse(image.open("rb"))
+        except FileNotFoundError as exc:
+            raise Http404() from exc

@@ -1,0 +1,22 @@
+# Backend AutoJob — Python 3.12 (Django 6 cần Python >= 3.12).
+#
+# AlmaLinux 9 (python3 mặc định là 3.9 → phải cài 3.12 từ AppStream):
+#   sudo dnf install -y python3.12 python3.12-pip
+#   python3.12 -m venv .venv && . .venv/bin/activate
+#   pip install -U pip && pip install -r requirements.txt
+# AlmaLinux 10: python3 mặc định đã là 3.12 → python3 -m venv .venv
+#
+# Mọi gói dưới đây có wheel dựng sẵn cho Linux x86_64 / aarch64 → không cần gcc,
+# không cần postgresql-devel (psycopg[binary] tự mang libpq).
+# Phiên bản ghim = bản đã chạy test (manage.py test apps). Nâng cấp: sửa ở đây rồi chạy lại test.
+
+Django==6.0.11
+djangorestframework==3.18.3
+django-oauth-toolkit==3.4.2
+django-cors-headers==4.9.0
+django-environ==0.14.0
+channels[daphne]==4.3.2
+daphne==4.2.3
+channels-redis==4.3.0
+psycopg[binary]==3.3.10
+Pillow==13.0.0

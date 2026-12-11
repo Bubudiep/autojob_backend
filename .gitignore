@@ -1,0 +1,66 @@
+# --- Bí mật / cấu hình máy ---------------------------------------------------
+# Chỉ commit .env.example (giá trị mẫu). .env thật (SECRET_KEY, DATABASE_URL...) không bao giờ lên git.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+
+# --- Python ----------------------------------------------------------------
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+pip-wheel-metadata/
+
+# --- Django ----------------------------------------------------------------
+# collectstatic (sinh lại khi deploy)
+staticfiles/
+# file người dùng tải lên — mặc định nằm ở ../files, phòng khi đặt FILES_ROOT trong backend
+files/
+media/
+# DB cục bộ / dump dữ liệu (có thể chứa dữ liệu cá nhân)
+*.sqlite3
+*.db
+*.dump
+*.sql
+*.sql.gz
+*.bak
+
+# --- Dữ liệu import / seed (có thể chứa thông tin cá nhân, mật khẩu tạm) -----
+.seed-*
+*.seed.json
+pb_data/
+exports/
+*.xlsx
+*.xls
+*.csv
+*.zip
+
+# --- Test / công cụ ----------------------------------------------------------
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# --- Log / tạm ---------------------------------------------------------------
+*.log
+logs/
+*.pid
+celerybeat-schedule*
+
+# --- Editor / OS -------------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db

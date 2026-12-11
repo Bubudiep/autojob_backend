@@ -1,0 +1,467 @@
+import shutil
+import tempfile
+from datetime import date, timedelta
+from pathlib import Path
+from urllib.parse import urlencode
+
+from django.contrib.auth import authenticate
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from oauth2_provider.models import AccessToken, Application
+from rest_framework.test import APIClient
+
+from apps.accounts.models import User
+from apps.companies.models import Company, CompanyFile, Plan
+from apps.payroll.models import Advance
+from apps.workforce.models import EmploymentHistory, Factory, Worker
+
+
+class TmpMediaMixin:
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.mkdtemp()
+        cls._override = override_settings(MEDIA_ROOT=Path(cls._tmp))
+        cls._override.enable()
+        super().setUpClass()
+
+    @classmethod
+    def tearDownClass(cls):
+        super().tearDownClass()
+        cls._override.disable()
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+
+def client_for(user, company=None):
+    c = APIClient()
+    c.force_authenticate(user)
+    if company is not None:
+        c.credentials(HTTP_X_COMPANY_KEY=company.api_key)
+    return c
+
+
+class AccountTests(TmpMediaMixin, TestCase):
+    def test_same_username_in_two_companies(self):
+        a = Company.objects.create(code="a", name="A")
+        b = Company.objects.create(code="b", name="B")
+        ua = User.objects.create_user("admin", "pass-A-123", company=a, role="admin")
+        ub = User.objects.create_user("admin", "pass-B-123", company=b, role="admin")
+        self.assertEqual((ua.login_id, ub.login_id), ("a:admin", "b:admin"))
+        self.assertTrue(hasattr(ua, "profile"))  # profile tự tạo
+
+        self.assertEqual(authenticate(None, username="admin", password="pass-A-123", company="a"), ua)
+        self.assertEqual(authenticate(None, username="admin", password="pass-B-123", company="b"), ub)
+        self.assertIsNone(authenticate(None, username="admin", password="pass-A-123", company="b"))
+
+    def test_inactive_company_cannot_login(self):
+        a = Company.objects.create(code="a", name="A", is_active=False)
+        User.objects.create_user("u", "pass-123-x", company=a)
+        self.assertIsNone(authenticate(None, username="u", password="pass-123-x", company="a"))
+
+    def test_company_folders_created(self):
+        Company.objects.create(code="cty", name="C")
+        for sub in ("documents", "imports", "branding"):
+            self.assertTrue((Path(self._tmp) / "cty" / sub).is_dir())
+
+
+class TenancyTests(TmpMediaMixin, TestCase):
+    def setUp(self):
+        self.a = Company.objects.create(code="cong-ty-a", name="A")
+        self.b = Company.objects.create(code="cong-ty-b", name="B")
+        self.admin_a = User.objects.create_user("admin", "x", company=self.a, role="admin")
+        self.admin_b = User.objects.create_user("admin", "x", company=self.b, role="admin")
+        self.worker_user = User.objects.create_user("nld1", "x", company=self.a, role="worker")
+        self.other_worker_user = User.objects.create_user("nld2", "x", company=self.a, role="worker")
+        self.w1 = Worker.objects.create(company=self.a, user=self.worker_user, full_name="NLĐ 1")
+        self.w2 = Worker.objects.create(company=self.a, user=self.other_worker_user, full_name="NLĐ 2")
+        self.factory_a = Factory.objects.create(company=self.a, name="Nhà máy A")
+        self.factory_b = Factory.objects.create(company=self.b, name="Nhà máy B")
+
+    def test_missing_key(self):
+        res = client_for(self.admin_a).get("/api/workers/")
+        self.assertEqual(res.status_code, 400)
+
+    def test_wrong_company_key_forbidden(self):
+        res = client_for(self.admin_a, self.b).get("/api/workers/")
+        self.assertEqual(res.status_code, 403)
+
+    def test_list_only_own_company(self):
+        res = client_for(self.admin_a, self.a).get("/api/factories/")
+        self.assertEqual([f["name"] for f in res.data["results"]], ["Nhà máy A"])
+
+    def test_cannot_reference_other_company_fk(self):
+        res = client_for(self.admin_a, self.a).post(
+            "/api/employment-histories/",
+            {"worker": self.w1.id, "factory": self.factory_b.id, "join_date": "2026-01-01"},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("factory", res.data)
+
+    def test_worker_sees_only_own_data(self):
+        EmploymentHistory.objects.create(company=self.a, worker=self.w1, factory=self.factory_a, join_date=date(2026, 1, 1))
+        EmploymentHistory.objects.create(company=self.a, worker=self.w2, factory=self.factory_a, join_date=date(2026, 1, 1))
+        res = client_for(self.worker_user, self.a).get("/api/employment-histories/")
+        self.assertEqual([r["worker"] for r in res.data["results"]], [self.w1.id])
+        # worker không xem được danh sách tài khoản / nhật ký
+        self.assertEqual(client_for(self.worker_user, self.a).get("/api/members/").status_code, 403)
+        self.assertEqual(client_for(self.worker_user, self.a).get("/api/action-logs/").status_code, 403)
+
+    def test_worker_create_advance_forced_to_self(self):
+        res = client_for(self.worker_user, self.a).post(
+            "/api/advances/", {"amount": "500000", "worker": self.w2.id, "reason": "ốm"}, format="json"
+        )
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(Advance.objects.get(pk=res.data["id"]).worker, self.w1)
+        # nhưng không sửa / xoá được
+        res = client_for(self.worker_user, self.a).patch(f"/api/advances/{res.data['id']}/", {"amount": 1}, format="json")
+        self.assertEqual(res.status_code, 403)
+
+    def test_staff_cannot_write_admin_resources(self):
+        staff = User.objects.create_user("staff", "x", company=self.a, role="staff")
+        res = client_for(staff, self.a).post("/api/factories/", {"name": "X"}, format="json")
+        self.assertEqual(res.status_code, 403)
+
+    def test_file_upload_isolated_and_quota(self):
+        plan = Plan.objects.create(code="tiny", name="Tiny", max_storage_mb=0)
+        upload = SimpleUploadedFile("hop dong.pdf", b"%PDF-1.4 test", content_type="application/pdf")
+        res = client_for(self.admin_a, self.a).post("/api/files/", {"file": upload}, format="multipart")
+        self.assertEqual(res.status_code, 201, res.data)
+        obj = CompanyFile.objects.get(pk=res.data["id"])
+        self.assertTrue(obj.file.name.startswith("cong-ty-a/documents/"))
+        res = client_for(self.admin_b, self.b).get(f"/api/files/{obj.pk}/download/")
+        self.assertEqual(res.status_code, 404)
+
+        self.a.plan = plan
+        self.a.save()
+        upload = SimpleUploadedFile("b.pdf", b"x", content_type="application/pdf")
+        res = client_for(self.admin_a, self.a).post("/api/files/", {"file": upload}, format="multipart")
+        self.assertEqual(res.status_code, 400)
+
+    def test_me_returns_company_key(self):
+        res = client_for(self.admin_a).get("/api/me/")
+        self.assertEqual(res.data["company"]["api_key"], self.a.api_key)
+        self.assertEqual(res.data["role"], "admin")
+
+    def test_company_admin_creates_member_in_own_company(self):
+        res = client_for(self.admin_a, self.a).post(
+            "/api/members/",
+            {"username": "moi", "password": "Mk-dai-du-8", "role": "staff", "company": self.b.id},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(User.objects.get(pk=res.data["id"]).company, self.a)  # bỏ qua company client gửi
+
+
+class ConsoleTests(TmpMediaMixin, TestCase):
+    def setUp(self):
+        self.root = User.objects.create_superuser("root", "root-pass-123")
+        self.company = Company.objects.create(code="hl", name="HL")
+        self.company_admin = User.objects.create_user("admin", "x", company=self.company, role="admin")
+
+    def test_only_platform_admin(self):
+        self.assertEqual(client_for(self.company_admin).get("/api/console/companies/").status_code, 403)
+        self.assertEqual(client_for(self.root).get("/api/console/companies/").status_code, 200)
+
+    def test_create_company_and_account_with_quota(self):
+        c = client_for(self.root)
+        plan = c.post("/api/console/plans/", {"code": "p1", "name": "P1", "max_users": 1}, format="json").data
+        res = c.post("/api/console/companies/", {"code": "moi", "name": "Mới", "plan": plan["id"]}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertTrue(res.data["api_key"].startswith("ck_"))
+        cid = res.data["id"]
+        ok = c.post("/api/console/accounts/", {"company": cid, "username": "a1", "password": "Mk-dai-du-8"}, format="json")
+        self.assertEqual(ok.status_code, 201, ok.data)
+        full = c.post("/api/console/accounts/", {"company": cid, "username": "a2", "password": "Mk-dai-du-8"}, format="json")
+        self.assertEqual(full.status_code, 400)
+        # mã công ty không đổi được
+        res = c.patch(f"/api/console/companies/{cid}/", {"code": "khac"}, format="json")
+        self.assertEqual(res.status_code, 400)
+
+    def test_platform_admin_cannot_enter_company(self):
+        # hai app tách biệt: quản trị nền tảng không đọc dữ liệu công ty qua API công ty
+        res = client_for(self.root, self.company).get("/api/workers/")
+        self.assertEqual(res.status_code, 403)
+
+
+@override_settings(FRONTEND_OAUTH_CLIENT_ID="t-front", ADMIN_OAUTH_CLIENT_ID="t-admin")
+class AppSeparationTests(TmpMediaMixin, TestCase):
+    """frontend/ và admin/: token, trang đăng nhập và phiên không dùng lẫn được."""
+
+    def setUp(self):
+        self.root = User.objects.create_superuser("root", "root-pass-123")
+        self.company = Company.objects.create(code="hl", name="HL")
+        self.member = User.objects.create_user("nv01", "nv-pass-123", company=self.company, role="admin")
+        self.front = Application.objects.create(
+            client_id="t-front", name="F", client_type=Application.CLIENT_PUBLIC,
+            authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="http://localhost:4022/auth/callback", skip_authorization=True,
+        )
+        self.admin_app = Application.objects.create(
+            client_id="t-admin", name="A", client_type=Application.CLIENT_PUBLIC,
+            authorization_grant_type=Application.GRANT_AUTHORIZATION_CODE,
+            redirect_uris="http://localhost:4021/auth/callback", skip_authorization=True,
+        )
+
+    def bearer(self, user, app, company=None):
+        tok = AccessToken.objects.create(
+            user=user, application=app, token=f"tok-{user.pk}-{app.pk}",
+            expires=timezone.now() + timedelta(hours=1), scope="read write",
+        )
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {tok.token}",
+                      **({"HTTP_X_COMPANY_KEY": company.api_key} if company else {}))
+        return c
+
+    def test_tokens_only_work_for_their_app(self):
+        self.assertEqual(self.bearer(self.member, self.front, self.company).get("/api/workers/").status_code, 200)
+        self.assertEqual(self.bearer(self.member, self.admin_app, self.company).get("/api/workers/").status_code, 403)
+        self.assertEqual(self.bearer(self.root, self.admin_app).get("/api/console/companies/").status_code, 200)
+        self.assertEqual(self.bearer(self.root, self.front).get("/api/console/companies/").status_code, 403)
+
+    def test_platform_password_login_on_admin_page(self):
+        c = APIClient()
+        url = "/api/public/platform-login/"
+        for creds in ({"username": "nv01", "password": "nv-pass-123"}, {"username": "hl:nv01", "password": "nv-pass-123"},
+                      {"username": "root", "password": "sai"}):
+            self.assertEqual(c.post(url, creds, format="json").status_code, 400, creds)
+        res = c.post(url, {"username": "root", "password": "root-pass-123"}, format="json")
+        self.assertEqual(res.status_code, 200, res.content)
+        data = res.json()
+        self.assertTrue(data["refresh_token"])
+        api = APIClient()
+        api.credentials(HTTP_AUTHORIZATION=f"Bearer {data['access_token']}")
+        self.assertEqual(api.get("/api/console/companies/").status_code, 200)
+        api.credentials(HTTP_AUTHORIZATION=f"Bearer {data['access_token']}", HTTP_X_COMPANY_KEY=self.company.api_key)
+        self.assertEqual(api.get("/api/workers/").status_code, 403)
+        self.assertNotIn("sessionid", res.cookies)
+        # refresh token dùng được với /o/token/ như luồng cũ
+        r2 = c.post("/o/token/", {"grant_type": "refresh_token", "refresh_token": data["refresh_token"], "client_id": "t-admin"})
+        self.assertEqual(r2.status_code, 200, r2.content)
+
+    def authorize_url(self, client_id):
+        return "/o/authorize/?" + urlencode({
+            "response_type": "code", "client_id": client_id, "redirect_uri": "x",
+            "code_challenge": "a" * 43, "code_challenge_method": "S256", "state": "s",
+        })
+
+    def test_company_password_login_on_frontend_page(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        url = "/api/public/company-login/"
+        c = APIClient()
+        # sai mã công ty / sai mật khẩu / tài khoản nền tảng → cùng 1 thông báo chung
+        for body in ({"company": "xx", "username": "nv01", "password": "nv-pass-123"},
+                     {"company": "hl", "username": "nv01", "password": "sai"},
+                     {"company": "hl", "username": "root", "password": "root-pass-123"}):
+            res = c.post(url, body, format="json")
+            self.assertEqual(res.status_code, 400)
+            self.assertEqual(res.data["detail"], "Sai mã công ty, tên đăng nhập hoặc mật khẩu.")
+        res = c.post(url, {"company": "HL", "username": "nv01", "password": "nv-pass-123"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertNotIn("sessionid", res.cookies)
+        self.assertFalse(any("session" in k for k in res.cookies))
+        tok = APIClient()
+        tok.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access_token']}", HTTP_X_COMPANY_KEY=self.company.api_key)
+        self.assertEqual(tok.get("/api/workers/").status_code, 200)
+        self.assertEqual(tok.get("/api/console/companies/").status_code, 403)  # token app công ty không vào console
+        ref = c.post("/o/token/", {"grant_type": "refresh_token", "refresh_token": res.data["refresh_token"],
+                                   "client_id": "t-front"})
+        self.assertEqual(ref.status_code, 200)
+
+    @override_settings(LOGIN_MAX_FAILURES=3)
+    def test_login_locks_account_after_repeated_failures(self):
+        from django.core.cache import cache
+
+        cache.clear()
+        url = "/api/public/company-login/"
+        c = APIClient()
+        ok = {"company": "hl", "username": "nv01", "password": "nv-pass-123"}
+        bad = {**ok, "password": "sai"}
+        self.assertEqual(c.post(url, bad, format="json").status_code, 400)
+        self.assertEqual(c.post(url, ok, format="json").status_code, 200)  # đúng → xoá bộ đếm
+        for _ in range(3):
+            self.assertEqual(c.post(url, bad, format="json").status_code, 400)
+        # đã sai 3 lần → khoá tạm, kể cả khi nhập đúng
+        self.assertEqual(c.post(url, ok, format="json").status_code, 429)
+        cache.clear()
+
+    def test_each_app_has_its_own_login_page(self):
+        self.assertIn("/accounts/admin-login/", self.client.get(self.authorize_url("t-admin"))["Location"])
+        self.assertIn("/accounts/login/", self.client.get(self.authorize_url("t-front"))["Location"])
+
+    def test_sessions_are_separate_and_can_coexist(self):
+        # đăng nhập app công ty → app quản trị vẫn bắt đăng nhập riêng
+        self.client.post("/accounts/login/", {"company": "hl", "username": "nv01", "password": "nv-pass-123"})
+        self.assertIn("/accounts/admin-login/", self.client.get(self.authorize_url("t-admin"))["Location"])
+        # đăng nhập thêm app quản trị → cả hai cùng còn phiên, mỗi app cấp code cho đúng tài khoản của nó
+        self.client.post("/accounts/admin-login/", {"username": "root", "password": "root-pass-123"})
+        self.assertIn("autojob_session", self.client.cookies)
+        self.assertIn("autojob_admin_session", self.client.cookies)
+        for client_id, redirect in (("t-front", "http://localhost:4022/"), ("t-admin", "http://localhost:4021/")):
+            url = self.authorize_url(client_id).replace("redirect_uri=x", "redirect_uri=" + redirect + "auth/callback")
+            res = self.client.get(url)
+            self.assertEqual(res.status_code, 302)
+            self.assertTrue(res["Location"].startswith(redirect + "auth/callback?code="), res["Location"])
+
+    def test_login_pages_accept_only_their_accounts(self):
+        bad = self.client.post("/accounts/admin-login/", {"username": "hl:nv01", "password": "nv-pass-123"})
+        self.assertEqual(bad.status_code, 200)  # form báo lỗi, không đăng nhập
+        bad = self.client.post("/accounts/login/", {"company": "", "username": "root", "password": "root-pass-123"})
+        self.assertEqual(bad.status_code, 200)
+        ok = self.client.post("/accounts/admin-login/", {"username": "root", "password": "root-pass-123"})
+        self.assertEqual(ok.status_code, 302)
+        self.client.logout()
+        ok = self.client.post("/accounts/login/", {"company": "hl", "username": "nv01", "password": "nv-pass-123"})
+        self.assertEqual(ok.status_code, 302)
+
+    def test_platform_admin_enters_company_in_admin_mode(self):
+        other = Company.objects.create(code="khac", name="Khác")
+        # chỉ token app quản trị mới xin được mã
+        self.assertEqual(self.bearer(self.member, self.front).post(f"/api/console/companies/{self.company.id}/enter/").status_code, 403)
+        res = self.bearer(self.root, self.admin_app).post(f"/api/console/companies/{self.company.id}/enter/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.data["url"].startswith("http://localhost:4022/quan-tri-nen-tang#code="))
+        code = res.data["url"].split("#code=")[1]
+
+        ex = APIClient().post("/api/public/admin-access/", {"code": code}, format="json")
+        self.assertEqual(ex.status_code, 200, ex.data)
+        self.assertEqual(ex.data["company_key"], self.company.api_key)
+        self.assertEqual(APIClient().post("/api/public/admin-access/", {"code": code}, format="json").status_code, 400)  # dùng 1 lần
+
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {ex.data['access_token']}", HTTP_X_COMPANY_KEY=self.company.api_key)
+        me = c.get("/api/me/").data
+        self.assertEqual((me["admin_mode"], me["role"], me["company"]["code"]), (True, "owner", "hl"))
+        self.assertEqual(c.get("/api/workers/").status_code, 200)
+        self.assertEqual(c.get("/api/members/").status_code, 200)
+        self.assertEqual(c.patch("/api/me/", {"full_name": "x"}, format="json").status_code, 403)
+        self.assertEqual(c.post("/api/me/change-password/", {}, format="json").status_code, 403)
+        self.assertEqual(c.get("/api/console/companies/").status_code, 403)  # vẫn là token app công ty
+        # token chỉ dùng cho đúng công ty đã vào
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {ex.data['access_token']}", HTTP_X_COMPANY_KEY=other.api_key)
+        self.assertEqual(c.get("/api/workers/").status_code, 403)
+
+
+class ServerFilledFieldTests(TmpMediaMixin, TestCase):
+    def setUp(self):
+        self.c = Company.objects.create(code="c", name="C")
+        self.staff = User.objects.create_user("staff", "x", company=self.c, role="staff")
+        self.wu = User.objects.create_user("w", "x", company=self.c, role="worker")
+        self.worker = Worker.objects.create(company=self.c, user=self.wu, full_name="W")
+
+    def test_worker_attendance_without_worker_field(self):
+        res = client_for(self.wu, self.c).post("/api/attendance-records/", {"date": "2026-12-01", "hc_hours": "8"}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["worker"], self.worker.id)
+
+    def test_staff_must_choose_worker(self):
+        res = client_for(self.staff, self.c).post("/api/attendance-records/", {"date": "2026-12-01"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("worker", res.data)
+
+    def test_chat_message_user_is_sender(self):
+        from apps.chat.models import ChatRoom
+
+        room = ChatRoom.objects.create(company=self.c, name="R")
+        res = client_for(self.wu, self.c).post("/api/chat-messages/", {"room": room.id, "content": "hi", "user": self.staff.id}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["user"], self.wu.id)
+
+
+class WorkspaceAppsTests(TmpMediaMixin, TestCase):
+    """NewFrontend: app trên sidebar theo công ty + vai trò, theme theo công ty."""
+
+    def setUp(self):
+        from apps.modules.models import AppModule
+
+        self.root = User.objects.create_superuser("root", "root-pass-123")
+        self.company = Company.objects.create(code="hl", name="HL", primary_color="#ff0000")
+        self.other = Company.objects.create(code="kh", name="KH")
+        self.admin = User.objects.create_user("ad", "x-pass-123", company=self.company, role="admin")
+        self.worker = User.objects.create_user("nv", "x-pass-123", company=self.company, role="worker")
+        self.workers_app = AppModule.objects.get(key="workers")
+        self.chat_app = AppModule.objects.get(key="chat")
+        self.dashboard = AppModule.objects.get(key="dashboard")
+
+    def keys(self, user, company=None):
+        res = client_for(user, company or self.company).get("/api/workspace/")
+        self.assertEqual(res.status_code, 200, res.data)
+        return [a["key"] for a in res.data["apps"]], res.data
+
+    def test_default_catalog_filtered_by_role(self):
+        admin_keys, data = self.keys(self.admin)
+        self.assertIn("workers", admin_keys)
+        self.assertEqual(data["theme"]["primary"], "#ff0000")  # lấy từ primary_color
+        worker_keys, _ = self.keys(self.worker)
+        self.assertNotIn("workers", worker_keys)
+        self.assertIn("chat", worker_keys)
+        # nhóm Hệ thống (tài khoản, nhật ký, cài đặt) chỉ cho quản trị công ty
+        staff = User.objects.create_user("nvvp", "x-pass-123", company=self.company, role="staff")
+        staff_keys, _ = self.keys(staff)
+        self.assertIn("workers", staff_keys)
+        for key in ("members", "action-logs", "settings"):
+            self.assertIn(key, admin_keys)
+            self.assertNotIn(key, staff_keys)
+
+    def test_console_configures_company_apps_and_theme(self):
+        c = client_for(self.root)
+        url = f"/api/console/companies/{self.company.id}/apps/"
+        rows = c.get(url).data
+        self.assertTrue(any(r["key"] == "workers" and r["enabled"] for r in rows))
+        res = c.put(url, {"apps": [
+            {"app": self.workers_app.id, "enabled": False},
+            {"app": self.chat_app.id, "enabled": True, "order": -1, "label": "Nhắn tin", "group": "Liên lạc"},
+            {"app": self.dashboard.id, "enabled": False},  # app lõi: không tắt được
+        ]}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        keys, data = self.keys(self.admin)
+        self.assertNotIn("workers", keys)
+        self.assertIn("dashboard", keys)
+        self.assertEqual(data["apps"][0]["name"], "Nhắn tin")
+        self.assertEqual(data["apps"][0]["group"], "Liên lạc")
+        # công ty khác không bị ảnh hưởng
+        other_admin = User.objects.create_user("ad", "x-pass-123", company=self.other, role="admin")
+        self.assertIn("workers", self.keys(other_admin, self.other)[0])
+
+        res = c.patch(f"/api/console/companies/{self.company.id}/",
+                      {"theme": {"primary": "#00AA55", "sidebar": "dark"}}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(self.keys(self.admin)[1]["theme"]["sidebar"], "dark")
+        self.assertEqual(self.keys(self.admin)[1]["theme"]["primary"], "#00aa55")
+        bad = c.patch(f"/api/console/companies/{self.company.id}/", {"theme": {"sidebar": "pink"}}, format="json")
+        self.assertEqual(bad.status_code, 400)
+
+    def test_catalog_crud_only_platform_admin(self):
+        self.assertEqual(client_for(self.admin).get("/api/console/apps/").status_code, 403)
+        c = client_for(self.root)
+        lst = c.get("/api/console/apps/").data
+        workers = next(a for a in lst if a["key"] == "workers")
+        self.assertEqual(workers["companies_count"], 2)
+        res = c.post("/api/console/apps/", {"key": "kpi", "name": "KPI", "roles": ["owner"], "is_default": False}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertNotIn("kpi", self.keys(self.admin)[0])
+        self.assertEqual(c.delete(f"/api/console/apps/{self.dashboard.id}/").status_code, 409)
+
+    def test_disabled_app_blocks_its_api(self):
+        c = client_for(self.root)
+        admin = client_for(self.admin, self.company)
+        self.assertEqual(admin.get("/api/chat-rooms/").status_code, 200)
+        self.assertEqual(admin.get("/api/cccd-versions/").status_code, 200)
+        res = c.put(f"/api/console/companies/{self.company.id}/apps/", {"apps": [
+            {"app": self.chat_app.id, "enabled": False},
+            {"app": self.workers_app.id, "enabled": False},
+        ]}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+
+        self.assertEqual(admin.get("/api/chat-rooms/").status_code, 403)
+        self.assertEqual(admin.post("/api/chat-rooms/", {"name": "x"}, format="json").status_code, 403)
+        self.assertEqual(admin.get("/api/cccd-versions/").status_code, 403)  # chỉ app Người lao động dùng
+        # dữ liệu dùng chung vẫn mở khi còn app khác cần tới (Tạm ứng, Chấm công...)
+        self.assertEqual(admin.get("/api/workers/").status_code, 200)
+        self.assertEqual(admin.get("/api/me/").status_code, 200)
+        self.assertEqual(admin.get("/api/workspace/").status_code, 200)
+        # công ty khác không bị ảnh hưởng
+        other_admin = User.objects.create_user("ad", "x-pass-123", company=self.other, role="admin")
+        self.assertEqual(client_for(other_admin, self.other).get("/api/chat-rooms/").status_code, 200)
