@@ -465,3 +465,46 @@ class WorkspaceAppsTests(TmpMediaMixin, TestCase):
         # công ty khác không bị ảnh hưởng
         other_admin = User.objects.create_user("ad", "x-pass-123", company=self.other, role="admin")
         self.assertEqual(client_for(other_admin, self.other).get("/api/chat-rooms/").status_code, 200)
+
+
+class FileAccessTests(TmpMediaMixin, TestCase):
+    """NLĐ chỉ xem / tải file của mình (file tự tải lên, ảnh CCCD của mình); chỉ quản trị / người tải lên mới xoá."""
+
+    def setUp(self):
+        from apps.workforce.models import CccdVersion
+
+        self.company = Company.objects.create(code="fl", name="FL")
+        self.admin = User.objects.create_user("ad", "x-pass-123", company=self.company, role="admin")
+        self.staff = User.objects.create_user("st", "x-pass-123", company=self.company, role="staff")
+        self.w1 = User.objects.create_user("w1", "x-pass-123", company=self.company, role="worker")
+        self.w2 = User.objects.create_user("w2", "x-pass-123", company=self.company, role="worker")
+
+        def upload(user, name):
+            res = client_for(user, self.company).post(
+                "/api/files/", {"file": SimpleUploadedFile(name, b"data", "image/png")}, format="multipart")
+            self.assertEqual(res.status_code, 201, res.data)
+            return res.data["id"]
+
+        self.admin_doc = upload(self.admin, "hop-dong.png")
+        self.w1_own = upload(self.w1, "w1.png")
+        self.w2_own = upload(self.w2, "w2.png")
+        self.cccd_w1 = upload(self.staff, "cccd-w1.png")
+        worker = Worker.objects.create(company=self.company, user=self.w1, full_name="W1")
+        CccdVersion.objects.create(company=self.company, worker=worker, front_image_id=self.cccd_w1)
+
+    def ids(self, user):
+        return {f["id"] for f in client_for(user, self.company).get("/api/files/?page_size=100").data["results"]}
+
+    def test_worker_sees_only_own_files(self):
+        self.assertEqual(self.ids(self.w1), {self.w1_own, self.cccd_w1})
+        self.assertEqual(self.ids(self.w2), {self.w2_own})
+        self.assertEqual(self.ids(self.admin), {self.admin_doc, self.w1_own, self.w2_own, self.cccd_w1})
+        c = client_for(self.w2, self.company)
+        self.assertEqual(c.get(f"/api/files/{self.cccd_w1}/download/").status_code, 404)
+        self.assertEqual(c.get(f"/api/files/{self.admin_doc}/").status_code, 404)
+
+    def test_only_admin_or_uploader_can_delete(self):
+        self.assertEqual(client_for(self.w2, self.company).delete(f"/api/files/{self.w1_own}/").status_code, 404)
+        self.assertEqual(client_for(self.staff, self.company).delete(f"/api/files/{self.admin_doc}/").status_code, 403)
+        self.assertEqual(client_for(self.w1, self.company).delete(f"/api/files/{self.w1_own}/").status_code, 204)
+        self.assertEqual(client_for(self.admin, self.company).delete(f"/api/files/{self.w2_own}/").status_code, 204)

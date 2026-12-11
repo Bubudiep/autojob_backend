@@ -1,17 +1,19 @@
+from django.db.models import Q
 from django.http import FileResponse, Http404
 from rest_framework import mixins, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import Company, CompanyFile
-from .serializers import CompanyFileSerializer, PublicCompanySerializer
+from apps.accounts.models import User
 from apps.modules.access import RESOURCE_APPS, AppEnabled
 
-from .tenancy import CompanyScopedViewSetMixin, HasCompanyAccess
+from .models import Company, CompanyFile
+from .serializers import CompanyFileSerializer, PublicCompanySerializer
+from .tenancy import ADMIN_ROLES, CompanyScopedViewSetMixin, HasCompanyAccess
 
 
 class CompanyFileViewSet(
@@ -32,8 +34,20 @@ class CompanyFileViewSet(
 
     def get_queryset(self):
         qs = super().get_queryset()
+        if self.request.role == User.Role.WORKER:
+            # NLĐ chỉ thấy file mình tải lên + ảnh CCCD của chính mình — không xem / tải được file người khác
+            from apps.workforce.models import CccdVersion
+
+            own_cccd = CccdVersion.objects.filter(company=self.request.company, worker__user=self.request.user)
+            ids = set(own_cccd.values_list("front_image_id", flat=True)) | set(own_cccd.values_list("back_image_id", flat=True))
+            qs = qs.filter(Q(uploaded_by=self.request.user) | Q(pk__in=[i for i in ids if i]))
         category = self.request.query_params.get("category")
         return qs.filter(category=category) if category else qs
+
+    def perform_destroy(self, instance):
+        if self.request.role not in ADMIN_ROLES and instance.uploaded_by_id != self.request.user.id:
+            raise PermissionDenied("Chỉ quản trị hoặc người tải lên mới xoá được file này.")
+        instance.delete()
 
     def perform_create(self, serializer):
         company = self.request.company

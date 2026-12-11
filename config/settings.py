@@ -8,7 +8,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent  # backend/
 
 # Mọi cấu hình của backend chỉ đọc từ backend/.env (mẫu: .env.example). Không phụ thuộc file ngoài thư mục backend.
 env = environ.Env()
-environ.Env.read_env(BASE_DIR / ".env")
+# overwrite=True: .env luôn thắng biến môi trường kế thừa — runserver tự khởi động lại vẫn đọc đúng .env mới sửa
+environ.Env.read_env(BASE_DIR / ".env", overwrite=True)
 
 BACKEND_PORT = env.int("BACKEND_PORT", default=4020)  # cổng mặc định của `manage.py runserver`
 # URL các app gọi tới backend (CORS / CSRF / redirect URI OAuth suy ra từ đây)
@@ -48,6 +49,7 @@ INSTALLED_APPS = [
     "apps.realtime",
     "apps.console",
     "apps.modules",
+    "apps.backup",
     "apps.api",
 ]
 
@@ -133,6 +135,7 @@ REST_FRAMEWORK = {
     # Đăng nhập app admin ngay trên trang (POST /api/public/platform-login/): chặn dò mật khẩu theo IP
     "DEFAULT_THROTTLE_RATES": {
         "platform_login": env("PLATFORM_LOGIN_RATE", default="10/min"),  # theo IP
+        "backup": env("BACKUP_THROTTLE_RATE", default="10/hour"),  # xuất / khôi phục backup (nặng)
         # theo IP — rộng hơn vì cả xưởng có thể chung 1 IP (wifi nhà máy) đăng nhập đầu ca
         "company_login": env("COMPANY_LOGIN_RATE", default="60/min"),
     },
@@ -141,6 +144,7 @@ REST_FRAMEWORK = {
 # --- CORS / CSRF ----------------------------------------------------------
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[FRONTEND_URL, NEW_FRONTEND_URL, ADMIN_URL])
 CORS_ALLOW_HEADERS = (*default_headers, "x-company-key")
+CORS_EXPOSE_HEADERS = ["Content-Disposition"]  # để app đọc được tên file khi tải (vd backup)
 CSRF_TRUSTED_ORIGINS = env.list("CSRF_TRUSTED_ORIGINS", default=[FRONTEND_URL, NEW_FRONTEND_URL, ADMIN_URL])
 
 # --- Channels -------------------------------------------------------------
@@ -154,6 +158,17 @@ if REDIS_URL:
     }
 else:
     CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
+
+# Cache dùng chung giữa các process (rate limit đăng nhập, khoá tài khoản LoginFailureGuard).
+# Production chạy nhiều worker → bắt buộc Redis; dev để mặc định LocMem (không cần Redis đang chạy).
+if REDIS_URL and not DEBUG:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "autojob",
+        }
+    }
 
 # --- I18N -----------------------------------------------------------------
 LANGUAGE_CODE = "vi"
@@ -176,7 +191,11 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
 if not DEBUG:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
+    # Nginx terminate HTTPS rồi chuyển vào daphne bằng HTTP → tin header X-Forwarded-Proto của proxy
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    USE_X_FORWARDED_HOST = env.bool("USE_X_FORWARDED_HOST", default=True)
+    SECURE_HSTS_SECONDS = env.int("SECURE_HSTS_SECONDS", default=0)  # bật (vd 31536000) khi HTTPS đã chạy ổn
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = False
 
 # Khoá tạm 1 tài khoản sau N lần đăng nhập sai trong cửa sổ thời gian (mọi IP) — apps/accounts/views.py LoginFailureGuard
 LOGIN_MAX_FAILURES = env.int("LOGIN_MAX_FAILURES", default=10)

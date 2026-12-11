@@ -25,15 +25,20 @@ def muted():
         _muted.reset(token)
 
 
-def notify_company(company_id: int, event: str, data: dict | None = None) -> None:
-    """Gửi sự kiện realtime tới mọi client đang mở WebSocket của công ty.
+def notify_company(company_id: int, event: str, data: dict | None = None, audience: dict | None = None) -> None:
+    """Gửi sự kiện realtime tới các client đang mở WebSocket của công ty.
 
-    Gọi được từ view, signal, management command hoặc service ngoài (cùng REDIS_URL).
+    `audience` (consumer lọc theo từng kết nối trước khi gửi xuống trình duyệt):
+      roles : vai trò nhận mọi sự kiện này (None = mọi vai trò)
+      owner : user id được nhận thêm dù không thuộc `roles` (vd NLĐ chủ bản ghi)
+      apps  : chỉ gửi khi công ty đang bật ít nhất 1 app trong danh sách (None = luôn)
+    Mặc định (None) = chỉ quản trị công ty (owner/admin) — an toàn khi người gọi quên khai báo.
     """
     layer = get_channel_layer()
     if layer is None:
         return
     async_to_sync(layer.group_send)(
         company_group(company_id),
-        {"type": "company.event", "event": event, "data": data or {}},
+        {"type": "company.event", "event": event, "data": data or {},
+         "audience": audience if audience is not None else {"roles": ["owner", "admin"]}},
     )
