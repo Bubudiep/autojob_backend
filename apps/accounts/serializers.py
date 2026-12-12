@@ -26,8 +26,9 @@ class MeSerializer(serializers.ModelSerializer):
         model = User
         fields = (
             "id", "username", "login_id", "full_name", "email", "phone", "role", "must_change_password",
-            "is_platform_admin", "company", "profile", "worker_id", "last_login",
+            "is_platform_admin", "is_superuser", "company", "profile", "worker_id", "last_login",
         )
+        read_only_fields = ("is_superuser",)
 
     def get_worker_id(self, user):
         if not user.company_id:

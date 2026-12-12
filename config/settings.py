@@ -1,3 +1,4 @@
+import os
 from datetime import timedelta
 from pathlib import Path
 
@@ -51,6 +52,7 @@ INSTALLED_APPS = [
     "apps.modules",
     "apps.backup",
     "apps.trash",
+    "apps.ops",
     "apps.api",
 ]
 
@@ -202,3 +204,36 @@ if not DEBUG:
 # Khoá tạm 1 tài khoản sau N lần đăng nhập sai trong cửa sổ thời gian (mọi IP) — apps/accounts/views.py LoginFailureGuard
 LOGIN_MAX_FAILURES = env.int("LOGIN_MAX_FAILURES", default=10)
 LOGIN_FAILURE_WINDOW = env.int("LOGIN_FAILURE_WINDOW", default=900)
+
+# --- Vận hành máy chủ trên app quản trị (apps/ops) ---------------------------------
+# Chỉ superuser nền tảng. Tắt mặc định ở production cho tới khi đặt OPS_ENABLED=True trong .env.
+OPS_ENABLED = env.bool("OPS_ENABLED", default=DEBUG)
+# Terminal web = shell trên máy chủ dưới user chạy backend (kể cả sudo của user đó) → chỉ bật khi cần
+OPS_TERMINAL_ENABLED = env.bool("OPS_TERMINAL_ENABLED", default=False)
+OPS_TERMINAL_CWD = env("OPS_TERMINAL_CWD", default=str(BASE_DIR.parent))
+OPS_SUDO = env.bool("OPS_SUDO", default=os.name == "posix")  # lệnh systemctl / journalctl / podman chạy qua sudo -n
+OPS_BACKEND_SERVICE = env("OPS_BACKEND_SERVICE", default="autojob-backend")
+OPS_SERVICES = env.list("OPS_SERVICES", default=[OPS_BACKEND_SERVICE, "nginx", "postgresql-17"])
+OPS_CONTAINERS = env.list("OPS_CONTAINERS", default=["redis"] if REDIS_URL else [])
+OPS_JOBS_DIR = env("OPS_JOBS_DIR", default=str(BASE_DIR.parent / "ops-jobs"))
+OPS_LOG_FILES = {
+    "nginx-error": ("Nginx — lỗi", env("OPS_NGINX_ERROR_LOG", default="/var/log/nginx/error.log")),
+    "nginx-access": ("Nginx — truy cập", env("OPS_NGINX_ACCESS_LOG", default="/var/log/nginx/access.log")),
+}
+
+
+def _ops_repos() -> dict:
+    # OPS_REPOS="backend=/srv/autojob/backend,admin=/srv/autojob/admin"; mặc định: các thư mục cạnh backend/
+    raw = env("OPS_REPOS", default="")
+    if raw:
+        return dict(item.split("=", 1) for item in raw.split(",") if "=" in item)
+    repos = {"backend": str(BASE_DIR)}
+    for name in ("newfrontend", "admin", "frontend"):
+        for candidate in (BASE_DIR.parent / name, BASE_DIR.parent / {"newfrontend": "NewFrontend"}.get(name, name)):
+            if candidate.exists():
+                repos[name] = str(candidate)
+                break
+    return repos
+
+
+OPS_REPOS = _ops_repos()

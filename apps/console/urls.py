@@ -1,4 +1,4 @@
-from django.urls import path
+from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from apps.modules.views import AppModuleViewSet
@@ -13,5 +13,6 @@ router.register("apps", AppModuleViewSet, basename="console-app")
 
 urlpatterns = [
     path("stats/", ConsoleStatsView.as_view(), name="console-stats"),
+    path("ops/", include("apps.ops.urls")),
     *router.urls,
 ]
