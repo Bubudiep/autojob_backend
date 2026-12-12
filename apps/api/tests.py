@@ -1514,3 +1514,39 @@ class WorkforceChecksTests(TestCase):
         self.assertEqual(client_for(admin, c).get("/api/dashboard/workforce/").status_code, 200)
         worker = User.objects.create_user("w", "x", company=c, role="worker")
         self.assertEqual(client_for(worker, c).get("/api/dashboard/workforce/").status_code, 403)
+
+
+class EmploymentExportTests(TmpMediaMixin, TestCase):
+    """AJ-503: xuất Excel lịch sử đi làm, lọc + phạm vi staff như bản gốc."""
+
+    def test_export(self):
+        import io
+
+        from openpyxl import load_workbook
+
+        c = Company.objects.create(code="ex", name="EX")
+        f1, f2 = Factory.objects.create(company=c, name="F1"), Factory.objects.create(company=c, name="F2")
+        admin = User.objects.create_user("ad", "x", company=c, role="admin")
+        staff = User.objects.create_user("st", "x", company=c, role="staff", full_name="Staff A")
+        a, b, old = (Worker.objects.create(company=c, full_name=n, uid=f"EX{i}") for i, n in enumerate("ABO"))
+        EmploymentHistory.objects.create(company=c, worker=a, factory=f1, join_date=date(2026, 10, 1),
+                                         worker_name_snapshot="A", recruiter_staff=staff, uid="H1")
+        EmploymentHistory.objects.create(company=c, worker=b, factory=f2, join_date=date(2026, 9, 1),
+                                         worker_name_snapshot="B", uid="H2")
+        EmploymentHistory.objects.create(company=c, worker=old, factory=f1, join_date=date(2025, 1, 1),
+                                         leave_date=date(2025, 3, 1), status="left", worker_name_snapshot="O")
+        body = {"factories": [f1.pk, f2.pk], "status": "all", "history_from": "2026-01-01", "mode": "full"}
+        res = client_for(admin, c).post("/api/exports/employment/", body, format="json")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res["X-Export-Row-Count"], "2")  # O nghỉ trước history_from → bỏ
+        ws = load_workbook(io.BytesIO(res.content)).active
+        header = [x.value for x in ws[1]]
+        self.assertEqual(header[:3], ["STT", "Mã tài khoản (UID)", "Mã lịch sử"])
+        self.assertEqual([ws.cell(r, 3).value for r in (2, 3)], ["H1", "H2"])  # vào làm mới nhất trước
+        self.assertTrue(CompanyFile.objects.filter(company=c, category="exports").exists())
+        # staff: không quản lý nhà máy nào → chỉ lịch sử mình tuyển
+        res = client_for(staff, c).post("/api/exports/employment/", {**body, "mode": "basic"}, format="json")
+        self.assertEqual(res["X-Export-Row-Count"], "1")
+        res = client_for(admin, c).post("/api/exports/employment/", {**body, "status": "left"}, format="json")
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(client_for(admin, c).post("/api/exports/employment/", {}, format="json").status_code, 400)

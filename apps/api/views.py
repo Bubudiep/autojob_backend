@@ -491,7 +491,8 @@ class QuickWorkerCreateView(APIView):
                     "employee_code": "".join(ch for ch in (val.get("employee_code") or "") if ch.isalnum()),
                     "cccd_version": version.pk if version else None,
                     "worker_name_snapshot": worker.full_name, "worker_cccd_snapshot": worker.cccd,
-                    "worker_address_snapshot": worker.address, "note": val.get("note") or "",
+                    "worker_address_snapshot": worker.address, "worker_date_of_birth_snapshot": worker.date_of_birth,
+                    "cccd_issue_date": worker.cccd_issue_date, "note": val.get("note") or "",
                 }).instance
         except Exception:
             for f in saved_files:
@@ -515,3 +516,63 @@ class WorkforceChecksView(APIView):
             histories = histories.filter(id__in=request_staff_scope(request).histories)
         offset = -1 if request.query_params.get("month") == "previous" else 0
         return Response(workforce_checks.build(histories, timezone.localdate(), offset))
+
+class EmploymentExportView(APIView):
+    """POST /api/exports/employment/ — AJ-503: xuất Excel lịch sử đi làm (bản gốc /api/staff/export).
+
+    Body JSON: factories [id], status all|working|left, history_from YYYY-MM-DD, mode basic|full.
+    Trả file .xlsx; bản sao lưu vào Tài liệu (thư mục exports) nếu còn dung lượng.
+    """
+
+    permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
+    required_apps = RESOURCE_APPS["employment-histories"]
+
+    def post(self, request):
+        from datetime import date as date_cls
+
+        from django.core.files.base import ContentFile
+        from django.http import HttpResponse
+
+        from apps.audit.models import StaffActionLog
+        from apps.companies.models import CompanyFile
+        from apps.workforce import export as wexport
+
+        if request.role not in ("owner", "admin", "staff"):
+            raise PermissionDenied("Chỉ nhân viên / quản trị xuất được dữ liệu.")
+        data = request.data
+        factories = sorted({int(x) for x in data.get("factories") or [] if str(x).isdigit()})
+        if not factories:
+            raise ValidationError({"factories": "Chọn ít nhất một nhà máy."})
+        if len(factories) > 200:
+            raise ValidationError({"factories": "Chọn tối đa 200 nhà máy."})
+        try:
+            history_from = date_cls.fromisoformat(str(data.get("history_from") or ""))
+        except ValueError as exc:
+            raise ValidationError({"history_from": "Chọn ngày bắt đầu lịch sử hợp lệ."}) from exc
+        mode = data.get("mode") if data.get("mode") in wexport.MODES else "full"
+        status_ = data.get("status") if data.get("status") in wexport.STATUSES else "all"
+        rows = wexport.export(request.company, request.user, request.role, factories, status_, history_from, mode,
+                              timezone.localdate())
+        if not rows:
+            return Response({"detail": "Không có dữ liệu phù hợp để xuất."}, status=404)
+        content = wexport.workbook_bytes(rows, mode)
+        name = f"{request.company.code.upper()}_Lich_su_NLD_{timezone.localtime():%Y%m%d_%H%M%S}.xlsx"
+        saved = None
+        limit = request.company.max_storage_bytes
+        if limit is None or request.company.storage_used_bytes() + len(content) <= limit:
+            saved = CompanyFile.objects.create(
+                company=request.company, category="exports", file=ContentFile(content, name=name), original_name=name,
+                size=len(content), uploaded_by=request.user,
+                content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        StaffActionLog.objects.create(
+            company=request.company, actor=request.user, actor_role_snapshot=request.role,
+            target_collection="employment-histories", target_record=str(saved.pk if saved else ""),
+            action=StaffActionLog.Action.EXPORT, note=f"Xuất Excel lịch sử đi làm ({len(rows)} dòng)",
+            after={"factories": factories, "status": status_, "history_from": str(history_from), "mode": mode},
+        )
+        res = HttpResponse(content, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        res["Content-Disposition"] = f'attachment; filename="{name}"'
+        res["X-Export-Row-Count"] = str(len(rows))
+        res["Access-Control-Expose-Headers"] = "Content-Disposition, X-Export-Row-Count"
+        return res
