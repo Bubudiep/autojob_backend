@@ -1048,3 +1048,65 @@ class PayrollImportTests(TmpMediaMixin, TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertTrue(res["Content-Disposition"].endswith('mau_check_luong_2026-06.xlsx"'))
         self.assertEqual(api.get("/api/imports/nope/template/").status_code, 404)
+
+
+class AdvanceFlowTests(TmpMediaMixin, TestCase):
+    """AJ-304: luồng tạm ứng ở server cho quản trị."""
+
+    def setUp(self):
+        self.c = Company.objects.create(code="af", name="AF")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        self.worker = Worker.objects.create(company=self.c, full_name="W")
+        self.api = client_for(self.admin, self.c)
+
+    def adv(self, **kw):
+        return Advance.objects.create(company=self.c, worker=self.worker, amount=100_000, **kw)
+
+    def patch(self, a, body):
+        return self.api.patch(f"/api/advances/{a.id}/", body, format="json")
+
+    def test_accept_disburse_recover(self):
+        a = self.adv()
+        self.assertEqual(self.patch(a, {"disbursed": True}).status_code, 400)  # chưa duyệt
+        self.assertEqual(self.patch(a, {"status": "accepted"}).status_code, 200)
+        a.refresh_from_db()
+        self.assertIsNotNone(a.resolved_at)
+        self.assertEqual(self.patch(a, {"recovery_status": "recovered"}).status_code, 400)  # chưa chi
+        self.assertEqual(self.patch(a, {"disbursed": True}).status_code, 200)
+        a.refresh_from_db()
+        self.assertIsNotNone(a.disbursed_at)
+        self.assertEqual(self.patch(a, {"recovery_status": "recovered"}).status_code, 200)
+        a.refresh_from_db()
+        self.assertIsNotNone(a.recovered_at)
+        self.assertEqual(self.patch(a, {"disbursed": False}).status_code, 400)  # đã thu hồi
+        self.assertEqual(self.patch(a, {"status": "pending"}).status_code, 400)  # đã chốt
+
+    def test_reject_needs_reason(self):
+        a = self.adv(status="recruiter_approved")
+        self.assertEqual(self.patch(a, {"status": "rejected"}).status_code, 400)
+        self.assertEqual(self.patch(a, {"status": "rejected", "admin_note": "Thiếu công"}).status_code, 200)
+        self.assertEqual(self.patch(a, {"status": "accepted"}).status_code, 400)
+
+
+class UidTests(TmpMediaMixin, TestCase):
+    """AJ-106: tự cấp UID NLĐ (<prefix>000001) và lịch sử đi làm (<prefix><YYMM>0001), không trùng mã nhập tay."""
+
+    def test_auto_uid(self):
+        from apps.companies.models import CompanySettings
+
+        c = Company.objects.create(code="ud", name="UD")
+        CompanySettings.objects.create(company=c, account_code_prefix="hl")
+        admin = User.objects.create_user("ad", "x", company=c, role="admin")
+        Worker.objects.create(company=c, full_name="Cũ", uid="HL000041")  # mã có sẵn (import / nhập tay)
+        f = Factory.objects.create(company=c, name="F")
+        api = client_for(admin, c)
+        r1 = api.post("/api/workers/", {"full_name": "A"}, format="json")
+        r2 = api.post("/api/workers/", {"full_name": "B"}, format="json")
+        r3 = api.post("/api/workers/", {"full_name": "C", "uid": "X1"}, format="json")
+        self.assertEqual((r1.data["uid"], r2.data["uid"], r3.data["uid"]), ("HL000042", "HL000043", "X1"))
+        body = {"worker": r1.data["id"], "factory": f.id, "join_date": "2026-08-15"}
+        h1 = api.post("/api/employment-histories/", body, format="json")
+        h2 = api.post("/api/employment-histories/", {**body, "worker": r2.data["id"], "join_date": "2026-08-20"}, format="json")
+        h3 = api.post("/api/employment-histories/", {**body, "worker": r3.data["id"], "join_date": "2026-09-01"}, format="json")
+        self.assertEqual([h.status_code for h in (h1, h2, h3)], [201] * 3, (h1.data, h2.data, h3.data))
+        self.assertEqual([h["uid"] for h in (h1.data, h2.data, h3.data)], ["HL26080001", "HL26080002", "HL26090001"])

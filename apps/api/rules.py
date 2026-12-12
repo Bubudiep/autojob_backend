@@ -95,6 +95,8 @@ def enforce(request, model, serializer) -> None:
     # owner / admin
     if model is SalaryHold and not is_create:
         _admin_salary_hold(request, data, instance)
+    elif model is Advance:
+        _admin_advance(data, instance)
 
 
 def _staff_advance(request, data: dict, instance) -> None:
@@ -145,3 +147,44 @@ def _admin_salary_hold(request, data: dict, instance) -> None:
         data.update(rejected_by=me, rejected_at=now)
     elif status == SalaryHold.Status.DISBURSED:
         data.update(disbursed_by=me, disbursed_at=now)
+
+
+ADVANCE_OPEN = (Advance.Status.PENDING, Advance.Status.RECRUITER_APPROVED)
+
+
+def _admin_advance(data: dict, instance) -> None:
+    """Luồng tạm ứng 3 bước (AJ-304): Chờ duyệt → Người tuyển đã duyệt → Đã duyệt / Từ chối → Đã chi → Thu hồi.
+
+    Admin được duyệt thẳng từ Chờ duyệt. Đơn đã chốt (Đã duyệt / Từ chối) không quay lại trạng thái mở;
+    chỉ chi tiền khi Đã duyệt; chỉ ghi thu hồi khi đã chi. Mốc thời gian do server ghi.
+    """
+    now = timezone.now()
+    old_status = instance.status if instance else Advance.Status.PENDING
+    status = data.get("status", old_status)
+    if status != old_status:
+        if old_status not in ADVANCE_OPEN:
+            raise ValidationError({"status": "Đơn đã được xử lý (Đã duyệt / Từ chối), không đổi trạng thái được nữa."})
+        if status in (Advance.Status.ACCEPTED, Advance.Status.REJECTED):
+            data["resolved_at"] = now
+    if status == Advance.Status.REJECTED and instance is not None and old_status != status \
+            and not (data.get("admin_note") or instance.admin_note or "").strip():
+        raise ValidationError({"admin_note": "Cần ghi lý do từ chối."})
+
+    old_disbursed = bool(instance.disbursed) if instance else False
+    disbursed = data.get("disbursed", old_disbursed)
+    if disbursed and not old_disbursed:
+        if status != Advance.Status.ACCEPTED:
+            raise ValidationError({"disbursed": "Chỉ chi tiền cho đơn Đã duyệt."})
+        data["disbursed_at"] = data.get("disbursed_at") or now
+    if not disbursed and old_disbursed:
+        old_recovery = instance.recovery_status if instance else "none"
+        if data.get("recovery_status", old_recovery) not in ("", "none"):
+            raise ValidationError({"disbursed": "Đơn đã ghi thu hồi, không huỷ chi được."})
+        data["disbursed_at"] = None
+
+    old_recovery = (instance.recovery_status if instance else "none") or "none"
+    recovery = data.get("recovery_status", old_recovery) or "none"
+    if recovery != old_recovery:
+        if recovery != "none" and not disbursed:
+            raise ValidationError({"recovery_status": "Chỉ ghi thu hồi cho đơn đã chi tiền."})
+        data["recovered_at"] = now if recovery == "recovered" else None

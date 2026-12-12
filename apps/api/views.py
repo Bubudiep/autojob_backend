@@ -15,6 +15,7 @@ from apps.audit.recorder import record
 from apps.trash.services import move_to_trash
 from apps.accounts.models import User as Account
 from apps.companies.models import CompanySettings
+from apps.companies.uid import allocate as allocate_uid
 from apps.companies.tenancy import HasCompanyAccess
 from apps.payroll.models import Advance, SalaryHold
 from apps.workforce.models import EmploymentHistory, Worker
@@ -172,6 +173,12 @@ class ResourceViewSet(viewsets.ModelViewSet):
         ]
         if missing:
             raise ValidationError({name: "Trường này là bắt buộc." for name in missing})
+        # AJ-106: tự cấp UID khi tạo hồ sơ / lịch sử đi làm mà không nhập tay
+        data = serializer.validated_data
+        if self.resource.model is Worker and not (data.get("uid") or "").strip():
+            forced["uid"] = allocate_uid(self.request.company, "user")
+        elif self.resource.model is EmploymentHistory and not (data.get("uid") or "").strip():
+            forced["uid"] = allocate_uid(self.request.company, "employment_history", data.get("join_date"))
         with transaction.atomic():
             serializer.save(company=self.request.company, **forced)
             if self.resource.audit:
