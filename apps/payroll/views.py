@@ -17,7 +17,7 @@ from apps.audit.models import StaffActionLog
 from apps.companies.tenancy import HasCompanyAccess, is_company_admin
 from apps.modules.access import AppEnabled
 
-from . import excel_import, hour_stats, last_working_day, monthly_hours
+from . import excel_import, hour_stats, last_working_day, monthly_hours, salary
 
 KINDS = {
     "attendance": (excel_import.import_attendance, "attendance-batches", "check công", "mau_check_cong"),
@@ -185,3 +185,35 @@ class LastWorkingDayView(APIView):
             return res
         found = sum(1 for r in results if r["last_working_day"])
         return Response({"results": results, "total": len(results), "found": found, "empty": len(results) - found})
+
+class SalaryEstimateView(APIView):
+    """GET /api/salary-estimate/?month=YYYY-MM[&worker=<id>] — lương ước tính từ chấm công tự ghi (AJ-306).
+
+    NLĐ: của chính mình. Staff: NLĐ trong phạm vi xem chấm công / lương. Quản trị: mọi NLĐ.
+    """
+
+    permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
+    required_apps = ("attendance",)
+
+    def get(self, request):
+        from apps.workforce.models import Worker
+        from apps.workforce.scope import request_staff_scope
+
+        month = request.query_params.get("month") or timezone.localdate().strftime("%Y-%m")
+        if not excel_import.MONTH_RE.match(month):
+            return Response({"month": "Tháng dạng YYYY-MM."}, status=400)
+        workers = Worker.objects.filter(company=request.company)
+        if request.role == "worker":
+            worker = workers.filter(user=request.user).order_by("-created_at").first()
+        else:
+            worker_id = request.query_params.get("worker") or ""
+            if not worker_id.isdigit():
+                return Response({"worker": "Chọn người lao động."}, status=400)
+            if request.role == "staff" and int(worker_id) not in request_staff_scope(request).payroll_workers:
+                worker = None
+            else:
+                worker = workers.filter(pk=worker_id).first()
+        if worker is None:
+            raise Http404("Không tìm thấy hồ sơ người lao động.")
+        year, mon = map(int, month.split("-"))
+        return Response(salary.estimate(worker, year, mon))

@@ -1383,3 +1383,49 @@ class PersonalDataTests(TmpMediaMixin, TestCase):
         self.assertEqual(h.worker_cccd_snapshot, "")
         self.assertTrue(self.Log.objects.filter(action="erase_personal", note="NLĐ yêu cầu").exists())
         self.assertEqual(self.api.post(url, {"confirm": self.worker.full_name, "reason": "r"}).status_code, 400)
+
+
+class SalaryEstimateTests(TestCase):
+    """AJ-306: chia giờ theo hệ số + lương ước tính, khớp lib/salary.ts bản gốc."""
+
+    def test_distribute_and_period(self):
+        from apps.payroll import salary
+
+        b = salary.empty_buckets()
+        salary.distribute_day(date(2026, 6, 1), "night", False, 10, 3, b)  # thứ 2, ca đêm
+        self.assertEqual((b[100], b[130], b[200], b[150]), (4, 6, 1, 2))
+        b = salary.empty_buckets()
+        salary.distribute_day(date(2026, 6, 7), "night", False, 8, 4, b)  # CN đêm
+        self.assertEqual((b[200], b[270]), (5, 7))
+        b = salary.empty_buckets()
+        salary.distribute_day(date(2026, 6, 2), "day", True, 8, 2, b)  # lễ ngày
+        salary.distribute_day(date(2026, 6, 3), "night", True, 8, 3, b)  # lễ đêm: 11h → 300: 2+2, 390: 7
+        self.assertEqual((b[300], b[390]), (14, 7))
+        p = salary.payroll_period(2026, 1, 25)
+        self.assertEqual((p.start, p.end, p.title), (date(2025, 12, 26), date(2026, 1, 25), "Kỳ công 26/12 - 25/01"))
+        p = salary.payroll_period(2026, 3, 31)
+        self.assertEqual((p.start, p.end), (date(2026, 3, 1), date(2026, 3, 31)))
+        self.assertEqual(salary.payroll_period(2026, 2).title, "Tháng 02/2026")
+
+    def test_estimate_endpoint(self):
+        from apps.payroll import salary
+        from apps.payroll.models import AttendanceRecord
+
+        c = Company.objects.create(code="se", name="SE")
+        wuser = User.objects.create_user("w", "x", company=c, role="worker")
+        w = Worker.objects.create(company=c, user=wuser, full_name="W", lcb=5_200_000, chuyen_can=500_000,
+                                  doi_song=520_000)
+        for d in range(1, 7):  # thứ 2 → thứ 7
+            AttendanceRecord.objects.create(company=c, worker=w, date=date(2026, 6, d), hc_hours=8, ot_hours=0)
+        data = salary.estimate(w, 2026, 6, today=date(2026, 6, 6))
+        self.assertEqual((data["wage"], data["doi_song"], data["chuyen_can"], data["total"]),
+                         (1_200_000, 120_000, 500_000, 1_820_000))
+        res = client_for(wuser, c).get("/api/salary-estimate/?month=2026-06")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data["chuyen_can"], res.data["days"]), (0, 6))  # tới cuối kỳ thiếu công
+        other = Worker.objects.create(company=c, full_name="O")
+        staff = User.objects.create_user("st", "x", company=c, role="staff")
+        self.assertEqual(client_for(staff, c).get(f"/api/salary-estimate/?month=2026-06&worker={other.pk}").status_code, 404)
+        admin = User.objects.create_user("ad", "x", company=c, role="admin")
+        res = client_for(admin, c).get(f"/api/salary-estimate/?month=2026-06&worker={w.pk}")
+        self.assertEqual(res.data["wage"], 1_200_000)
