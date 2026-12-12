@@ -704,3 +704,255 @@ class StaffScopeTests(TmpMediaMixin, TestCase):
     def test_dashboard_scoped(self):
         data = client_for(self.staff, self.c).get("/api/dashboard/stats/").data
         self.assertEqual((data["workers_total"], data["working_total"], data["managed_factories"]), (4, 2, 1))
+
+
+class AuditLogTests(TmpMediaMixin, TestCase):
+    """AJ-109: owner / admin / staff ghi dữ liệu → tự có nhật ký thao tác; NLĐ tự ghi thì không."""
+
+    def setUp(self):
+        self.c = Company.objects.create(code="au", name="AU")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        self.wuser = User.objects.create_user("nld", "x", company=self.c, role="worker")
+        self.worker = Worker.objects.create(company=self.c, user=self.wuser, full_name="NLĐ", phone="0900")
+
+    def logs(self):
+        from apps.audit.models import StaffActionLog
+
+        return list(StaffActionLog.objects.filter(company=self.c).order_by("id"))
+
+    def test_create_update_delete_logged(self):
+        api = client_for(self.admin, self.c)
+        res = api.post("/api/factories/", {"name": "NM 1"}, format="json")
+        fid = res.data["id"]
+        api.patch(f"/api/factories/{fid}/", {"name": "NM 2"}, format="json")
+        api.patch(f"/api/factories/{fid}/", {"name": "NM 2"}, format="json")  # không đổi gì → không ghi
+        api.delete(f"/api/factories/{fid}/")
+        logs = self.logs()
+        self.assertEqual([(l.action, l.target_collection, l.target_record) for l in logs],
+                         [("create", "factories", str(fid)), ("update", "factories", str(fid)), ("delete", "factories", str(fid))])
+        self.assertEqual(logs[0].after["name"], "NM 1")
+        self.assertEqual((logs[1].before, logs[1].after), ({"name": "NM 1"}, {"name": "NM 2"}))
+        self.assertEqual(logs[2].before["name"], "NM 2")
+        self.assertEqual((logs[0].actor, logs[0].actor_role_snapshot), (self.admin, "admin"))
+
+    def test_target_user_and_worker_actions(self):
+        client_for(self.admin, self.c).patch(f"/api/workers/{self.worker.id}/", {"phone": "0911"}, format="json")
+        log = self.logs()[-1]
+        self.assertEqual((log.target_user, log.before, log.after), (self.wuser, {"phone": "0900"}, {"phone": "0911"}))
+        # NLĐ tự gửi khiếu nại / tạm ứng → không ghi nhật ký thao tác staff
+        n = len(self.logs())
+        res = client_for(self.wuser, self.c).post("/api/advances/", {"amount": 100_000}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(len(self.logs()), n)
+
+    def test_member_changes_logged(self):
+        member = User.objects.create_user("nv", "x-pass-123", company=self.c, role="staff")
+        api = client_for(self.admin, self.c)
+        api.patch(f"/api/members/{member.id}/", {"role": "admin"}, format="json")
+        api.delete(f"/api/members/{member.id}/")
+        logs = self.logs()[-2:]
+        self.assertEqual([(l.target_collection, l.target_user_id) for l in logs], [("members", member.id)] * 2)
+        self.assertEqual((logs[0].before, logs[0].after), ({"role": "staff"}, {"role": "admin"}))
+        self.assertEqual(logs[1].after, {"is_active": False})
+
+
+class TrashTests(TmpMediaMixin, TestCase):
+    """Xoá → vào mục "Đã xoá" (chỉ owner / admin thấy), khôi phục được cả dữ liệu xoá theo, xoá vĩnh viễn mới mất file."""
+
+    def setUp(self):
+        self.c = Company.objects.create(code="tr", name="TR")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        self.staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        self.factory = Factory.objects.create(company=self.c, name="NM 1")
+        self.worker = Worker.objects.create(company=self.c, full_name="Nguyễn Văn A")
+        self.history = EmploymentHistory.objects.create(
+            company=self.c, worker=self.worker, factory=self.factory, join_date=timezone.localdate(),
+            recruiter_staff=self.staff)
+        self.advance = Advance.objects.create(company=self.c, worker=self.worker, amount=100_000)
+
+    def test_delete_restore_with_cascade(self):
+        api = client_for(self.admin, self.c)
+        self.assertEqual(api.delete(f"/api/workers/{self.worker.id}/").status_code, 204)
+        self.assertFalse(Worker.objects.filter(pk=self.worker.pk).exists())
+        self.assertFalse(EmploymentHistory.objects.filter(pk=self.history.pk).exists())  # CASCADE
+        self.assertIsNone(Advance.objects.get(pk=self.advance.pk).worker_id)  # SET_NULL
+        rows = api.get("/api/trash/").data["results"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["collection"], rows[0]["object_pk"]), ("workers", str(self.worker.id)))
+        self.assertEqual(rows[0]["related_count"], 1)  # lịch sử đi làm xoá kèm
+        detail = api.get(f"/api/trash/{rows[0]['id']}/").data
+        self.assertTrue(any(o["model"] == "workforce.worker" for o in detail["snapshot"]))
+        res = api.post(f"/api/trash/{rows[0]['id']}/restore/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Worker.objects.get(pk=self.worker.pk).full_name, "Nguyễn Văn A")
+        self.assertEqual(Advance.objects.get(pk=self.advance.pk).worker_id, self.worker.id)
+        self.assertEqual(EmploymentHistory.objects.get(pk=self.history.pk).recruiter_staff, self.staff)
+        # khôi phục lần 2 → 400; danh sách lọc "chưa khôi phục" trống
+        self.assertEqual(api.post(f"/api/trash/{rows[0]['id']}/restore/").status_code, 400)
+        self.assertEqual(api.get("/api/trash/?restored=0").data["count"], 0)
+
+    def test_staff_and_worker_cannot_see_trash(self):
+        client_for(self.admin, self.c).delete(f"/api/advances/{self.advance.id}/")
+        self.assertEqual(client_for(self.staff, self.c).get("/api/trash/").status_code, 403)
+        wuser = User.objects.create_user("w", "x", company=self.c, role="worker")
+        self.assertEqual(client_for(wuser, self.c).get("/api/trash/").status_code, 403)
+        # công ty khác không thấy
+        other = Company.objects.create(code="o2", name="O2")
+        oadmin = User.objects.create_user("oa", "x", company=other, role="admin")
+        self.assertEqual(client_for(oadmin, other).get("/api/trash/").data["count"], 0)
+
+    def test_protected_returns_400(self):
+        res = client_for(self.admin, self.c).delete(f"/api/factories/{self.factory.id}/")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("Không xoá được", str(res.data))
+        self.assertTrue(Factory.objects.filter(pk=self.factory.pk).exists())
+
+    def test_set_null_restored(self):
+        from apps.trash.models import DeletedRecord
+        from apps.workforce.models import CccdVersion
+
+        api = client_for(self.admin, self.c)
+        res = api.post("/api/files/", {"file": SimpleUploadedFile("c.png", b"img", "image/png")}, format="multipart")
+        cccd = CccdVersion.objects.create(company=self.c, worker=self.worker, front_image_id=res.data["id"])
+        self.assertEqual(api.delete(f"/api/files/{res.data['id']}/").status_code, 204)
+        cccd.refresh_from_db()
+        self.assertIsNone(cccd.front_image_id)
+        rec = DeletedRecord.objects.get(company=self.c, collection="files")
+        self.assertEqual(api.post(f"/api/trash/{rec.id}/restore/").status_code, 200)
+        cccd.refresh_from_db()
+        self.assertEqual(cccd.front_image_id, res.data["id"])
+
+    def test_file_kept_until_purge(self):
+        api = client_for(self.admin, self.c)
+        res = api.post("/api/files/", {"file": SimpleUploadedFile("a.png", b"data", "image/png")}, format="multipart")
+        f = CompanyFile.objects.get(pk=res.data["id"])
+        path = Path(f.file.path)
+        self.assertEqual(api.delete(f"/api/files/{f.id}/").status_code, 204)
+        self.assertTrue(path.exists())
+        from apps.trash.models import DeletedRecord
+
+        rec = DeletedRecord.objects.get(company=self.c, collection="files")
+        self.assertEqual(client_for(self.staff, self.c).delete(f"/api/trash/{rec.id}/").status_code, 403)
+        self.assertEqual(api.delete(f"/api/trash/{rec.id}/").status_code, 204)
+        self.assertFalse(path.exists())
+        self.assertFalse(DeletedRecord.objects.filter(pk=rec.pk).exists())
+        from apps.audit.models import StaffActionLog
+
+        self.assertTrue(StaffActionLog.objects.filter(company=self.c, action="purge").exists())
+
+
+class StrictRuleTests(TmpMediaMixin, TestCase):
+    """Field của quản trị không cho NLĐ / staff tự đặt; luồng trạng thái tạm ứng / khiếu nại / giữ lương."""
+
+    def setUp(self):
+        from apps.workforce.models import FactoryManager
+
+        self.c = Company.objects.create(code="sr", name="SR")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        self.staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        self.staff2 = User.objects.create_user("st2", "x", company=self.c, role="staff")
+        self.wuser = User.objects.create_user("nld", "x", company=self.c, role="worker")
+        self.factory = Factory.objects.create(company=self.c, name="NM")
+        FactoryManager.objects.create(company=self.c, factory=self.factory, staff=self.staff)
+        self.worker = Worker.objects.create(company=self.c, user=self.wuser, full_name="NLĐ")
+        self.history = EmploymentHistory.objects.create(
+            company=self.c, worker=self.worker, factory=self.factory, join_date=timezone.localdate(),
+            recruiter_staff=self.staff)
+
+    def test_worker_cannot_set_admin_fields(self):
+        api = client_for(self.wuser, self.c)
+        res = api.post("/api/advances/", {"amount": 100_000, "status": "accepted", "disbursed": True,
+                                          "admin_note": "ok"}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        a = Advance.objects.get(pk=res.data["id"])
+        self.assertEqual((a.status, a.disbursed, a.admin_note), ("pending", False, ""))
+        res = api.post("/api/complaints/", {"content": "x", "status": "accepted"}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["status"], "pending")
+
+    def test_staff_worker_profile_locked_fields(self):
+        api = client_for(self.staff, self.c)
+        res = api.patch(f"/api/workers/{self.worker.id}/", {"status": "disabled"}, format="json")
+        self.assertEqual(res.status_code, 403)
+        # form gửi lại nguyên giá trị cũ → vẫn lưu được
+        res = api.patch(f"/api/workers/{self.worker.id}/", {"status": "active", "phone": "0988"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(api.patch(f"/api/workers/{self.worker.id}/", {"chat_blocked": True}, format="json").status_code, 403)
+        res = client_for(self.admin, self.c).patch(f"/api/workers/{self.worker.id}/", {"status": "disabled"}, format="json")
+        self.assertEqual(res.status_code, 200)
+
+    def test_staff_advance_flow(self):
+        api = client_for(self.staff, self.c)
+        # tạo hộ: không tự "Đã duyệt"
+        bad = api.post("/api/advances/", {"worker": self.worker.id, "amount": 1, "status": "accepted"}, format="json")
+        self.assertEqual(bad.status_code, 403)
+        res = api.post("/api/advances/", {"worker": self.worker.id, "amount": 1, "disbursed": True}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        aid = res.data["id"]
+        self.assertFalse(Advance.objects.get(pk=aid).disbursed)
+        # người tuyển duyệt bước 1 → tự ghi mình là người tuyển
+        res = api.patch(f"/api/advances/{aid}/", {"status": "recruiter_approved"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(Advance.objects.get(pk=aid).recruiter, self.staff)
+        # không vượt quyền admin
+        self.assertEqual(api.patch(f"/api/advances/{aid}/", {"status": "accepted"}, format="json").status_code, 403)
+        self.assertEqual(api.patch(f"/api/advances/{aid}/", {"admin_note": "x"}, format="json").status_code, 403)
+        # đơn người khác là người tuyển → không sửa được
+        other = Advance.objects.create(company=self.c, worker=self.worker, amount=1, recruiter=self.staff2,
+                                       requested_by=self.staff)
+        self.assertEqual(api.patch(f"/api/advances/{other.id}/", {"amount": 2}, format="json").status_code, 403)
+        # admin đã xử lý → khoá
+        Advance.objects.filter(pk=aid).update(status="accepted")
+        self.assertEqual(api.patch(f"/api/advances/{aid}/", {"reason": "x"}, format="json").status_code, 403)
+
+    def test_complaint_only_admin_resolves(self):
+        api = client_for(self.staff, self.c)
+        res = api.post("/api/complaints/", {"worker": self.worker.id, "content": "x", "status": "accepted"}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(res.data["status"], "pending")
+        self.assertEqual(api.patch(f"/api/complaints/{res.data['id']}/", {"status": "accepted"}, format="json").status_code, 403)
+        res = client_for(self.admin, self.c).patch(f"/api/complaints/{res.data['id']}/", {"status": "accepted"}, format="json")
+        self.assertEqual(res.status_code, 200)
+
+    def test_admin_salary_hold_flow(self):
+        from apps.payroll.models import SalaryHold
+
+        hold = SalaryHold.objects.create(
+            company=self.c, worker=self.worker, employment_history=self.history, staff=self.staff, factory=self.factory,
+            worker_name="NLĐ", company_name="SR", staff_bank_name="VCB", staff_bank_account_number="1",
+            staff_bank_account_name="ST", content="giữ")
+        api = client_for(self.admin, self.c)
+        url = f"/api/salary-holds/{hold.id}/"
+        self.assertEqual(api.patch(url, {"status": "disbursed"}, format="json").status_code, 400)  # chưa duyệt
+        self.assertEqual(api.patch(url, {"status": "rejected"}, format="json").status_code, 400)  # thiếu lý do
+        res = api.patch(url, {"status": "approved", "approved_by": self.staff.id}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        hold.refresh_from_db()
+        self.assertEqual(hold.approved_by, self.admin)  # server tự ghi người duyệt
+        self.assertIsNotNone(hold.approved_at)
+        self.assertEqual(api.patch(url, {"status": "disbursed"}, format="json").status_code, 200)
+        hold.refresh_from_db()
+        self.assertEqual((hold.status, hold.disbursed_by), ("disbursed", self.admin))
+
+
+class SeedDemoTests(TmpMediaMixin, TestCase):
+    def test_seed_idempotent_and_clear(self):
+        from django.core.management import call_command
+
+        from apps.trash.models import DeletedRecord
+
+        c = Company.objects.create(code="sd", name="SD")
+        User.objects.create_user("ad", "x", company=c, role="admin")
+        call_command("seed_demo", company="sd", password="demo-pass-1")
+        n = Worker.objects.filter(company=c).count()
+        call_command("seed_demo", company="sd", password="demo-pass-1")
+        self.assertEqual(Worker.objects.filter(company=c).count(), n)
+        self.assertEqual(DeletedRecord.objects.filter(company=c).count(), 3)
+        qlnm = User.objects.get(company=c, username="demo.qlnm")
+        names = {w["full_name"] for w in client_for(qlnm, c).get("/api/workers/?page_size=100").data["results"]}
+        self.assertTrue(names)
+        self.assertLess(len(names), n)  # staff chỉ thấy một phần
+        call_command("seed_demo", company="sd", clear=True)
+        self.assertEqual(Worker.objects.filter(company=c).count(), 0)
+        self.assertEqual(DeletedRecord.objects.filter(company=c).count(), 0)
+        self.assertFalse(User.objects.filter(company=c, username__startswith="demo.").exists())

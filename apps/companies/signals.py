@@ -29,5 +29,6 @@ def remove_replaced_branding(sender, instance: Company, raw=False, **kwargs):
 
 @receiver(post_delete, sender=CompanyFile)
 def delete_file_from_disk(sender, instance: CompanyFile, **kwargs):
-    if instance.file:
+    # Xoá vào mục "Đã xoá" (apps/trash) → giữ file tới khi xoá vĩnh viễn
+    if instance.file and not getattr(instance, "_trash_keep_file", False):
         instance.file.delete(save=False)

@@ -43,6 +43,7 @@ class Resource:
     staff_set: str = "workers"  # tập trong StaffScope: workers | payroll_workers | histories
     staff_own: tuple[str, ...] = ()  # staff chỉ thấy bản ghi có một trong các field này = mình
     staff_no_delete: bool = False  # staff không xoá được (chỉ owner/admin)
+    audit: bool = True  # tự ghi nhật ký thao tác khi owner / admin / staff ghi (AJ-109)
 
 
 RESOURCES: list[Resource] = [
@@ -104,9 +105,9 @@ RESOURCES: list[Resource] = [
     Resource("chat-rooms", chat.ChatRoom, search=("name",), ordering=("name",), public=True, admin_write=True),
     Resource("chat-room-members", chat.ChatRoomMember, filters=("room", "user"), public=True, admin_write=True),
     Resource("chat-join-requests", chat.ChatJoinRequest, filters=("room", "user", "status"),
-             worker_path="user", worker_writable=True),
+             worker_path="user", worker_writable=True, audit=False),
     Resource("chat-messages", chat.ChatMessage, filters=("room", "user"), public=True, worker_writable=True,
-             read_only_fields=("user",)),
+             read_only_fields=("user",), audit=False),
     # --- Văn phòng admin ---
     Resource("notebook-categories", office.NotebookCategory, ordering=("name",), admin_only=True),
     Resource("notebook-entries", office.NotebookEntry, search=("other_person", "note"),
@@ -118,7 +119,7 @@ RESOURCES: list[Resource] = [
              admin_only=True),
     # --- Hệ thống ---
     Resource("action-logs", audit.StaffActionLog, search=("target_collection", "note"),
-             filters=("actor", "action", "target_collection", "target_user"), admin_only=True),
+             filters=("actor", "action", "target_collection", "target_user"), admin_only=True, audit=False),
     Resource("uid-counters", companies.UidCounter, filters=("counter_type",), admin_only=True),
 ]
 

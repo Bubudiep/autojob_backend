@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import BooleanField, Count, Q
 from django.utils import timezone
 from rest_framework import serializers, status, viewsets
@@ -10,6 +11,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.approvals.models import ApprovalRequest
+from apps.audit.recorder import record
+from apps.trash.services import move_to_trash
 from apps.accounts.models import User as Account
 from apps.companies.models import CompanySettings
 from apps.companies.tenancy import HasCompanyAccess
@@ -22,6 +25,7 @@ from apps.modules.access import RESOURCE_APPS, AppEnabled
 
 from .permissions import ResourcePermission, is_company_admin
 from .resources import RESOURCES, Resource
+from .rules import enforce
 from .serializers import TenantScopedSerializer, build_serializer
 
 User = get_user_model()
@@ -122,7 +126,12 @@ class ResourceViewSet(viewsets.ModelViewSet):
             and instance.status != Advance.Status.RECRUITER_APPROVED
         ):
             raise PermissionDenied("Chỉ rút được đơn ứng lương ở trạng thái Người tuyển đã duyệt (admin chưa xử lý).")
-        instance.delete()
+        before, pk = self.get_serializer(instance).data, instance.pk
+        with transaction.atomic():
+            move_to_trash(self.request, self.resource.key, instance)  # vào mục Đã xoá cho admin kiểm tra / khôi phục
+            if self.resource.audit:
+                record(self.request, self.resource.key, "delete", instance, before=before, record_id=pk)
+
     def _forced_fields(self) -> dict:
         """Giá trị server tự gán: công ty, người tạo, hồ sơ NLĐ của chính worker."""
         res, request = self.resource, self.request
@@ -154,6 +163,7 @@ class ResourceViewSet(viewsets.ModelViewSet):
             if serializer.validated_data.get(key) is not None and not (staff and key in self.resource.staff_own):
                 forced.pop(key, None)
         self._check_staff_write(serializer)
+        enforce(self.request, self.resource.model, serializer)
         missing = [
             f.name
             for f in self.resource.model._meta.fields
@@ -162,14 +172,22 @@ class ResourceViewSet(viewsets.ModelViewSet):
         ]
         if missing:
             raise ValidationError({name: "Trường này là bắt buộc." for name in missing})
-        serializer.save(company=self.request.company, **forced)
+        with transaction.atomic():
+            serializer.save(company=self.request.company, **forced)
+            if self.resource.audit:
+                record(self.request, self.resource.key, "create", serializer.instance, after=serializer.data)
 
     def perform_update(self, serializer):
         self._check_staff_write(serializer)
+        enforce(self.request, self.resource.model, serializer)
         forced = self._forced_fields()
         for key in self.resource.creator_fields:
             forced.pop(key, None)
-        serializer.save(**forced)
+        before = self.get_serializer(serializer.instance).data
+        with transaction.atomic():
+            serializer.save(**forced)
+            if self.resource.audit:
+                record(self.request, self.resource.key, "update", serializer.instance, before=before, after=serializer.data)
 
 
 def build_viewset(resource: Resource) -> type[ResourceViewSet]:
@@ -230,18 +248,25 @@ class MemberViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         self._check_admin(new_role=serializer.validated_data.get("role"))
-        serializer.save()
+        with transaction.atomic():
+            serializer.save()
+            record(self.request, "members", "create", serializer.instance, after=serializer.data)
 
     def perform_update(self, serializer):
         self._check_admin(serializer.instance, serializer.validated_data.get("role"))
-        serializer.save()
+        before = self.get_serializer(serializer.instance).data
+        with transaction.atomic():
+            serializer.save()
+            record(self.request, "members", "update", serializer.instance, before=before, after=serializer.data)
 
     def perform_destroy(self, instance):
         self._check_admin(instance)
         if instance.pk == self.request.user.pk:
             raise PermissionDenied("Không tự xoá tài khoản của mình.")
-        instance.is_active = False  # khoá thay vì xoá để giữ lịch sử
-        instance.save(update_fields=["is_active"])
+        with transaction.atomic():
+            instance.is_active = False  # khoá thay vì xoá để giữ lịch sử
+            instance.save(update_fields=["is_active"])
+            record(self.request, "members", "update", instance, before={"is_active": True}, after={"is_active": False})
 
 
 # --- Cài đặt công ty (singleton) --------------------------------------------

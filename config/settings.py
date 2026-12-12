@@ -50,6 +50,7 @@ INSTALLED_APPS = [
     "apps.console",
     "apps.modules",
     "apps.backup",
+    "apps.trash",
     "apps.api",
 ]
 

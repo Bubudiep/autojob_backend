@@ -20,6 +20,8 @@ class StaffActionLog(TenantModel):
         REPORT_JOIN = "report_join", "Báo đi làm"
         UPDATE_BANK = "update_bank", "Cập nhật STK"
         CHECK_PAYROLL = "check_payroll", "Xem lương"
+        RESTORE = "restore", "Khôi phục"
+        PURGE = "purge", "Xoá vĩnh viễn"
 
     actor = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="+")
     actor_role_snapshot = models.CharField(max_length=20)

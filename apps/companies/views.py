@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, Http404
 from rest_framework import mixins, viewsets
@@ -47,7 +48,13 @@ class CompanyFileViewSet(
     def perform_destroy(self, instance):
         if self.request.role not in ADMIN_ROLES and instance.uploaded_by_id != self.request.user.id:
             raise PermissionDenied("Chỉ quản trị hoặc người tải lên mới xoá được file này.")
-        instance.delete()
+        from apps.audit.recorder import record
+        from apps.trash.services import move_to_trash
+
+        before, pk = self.get_serializer(instance).data, instance.pk
+        with transaction.atomic():
+            move_to_trash(self.request, "files", instance)  # vào mục Đã xoá, file trên đĩa giữ tới khi xoá vĩnh viễn
+            record(self.request, "files", "delete", instance, before=before, record_id=pk)
 
     def perform_create(self, serializer):
         company = self.request.company

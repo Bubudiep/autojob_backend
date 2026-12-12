@@ -15,6 +15,7 @@ from django.db.models.signals import m2m_changed, post_delete, post_save
 from apps.accounts.models import Profile, User
 from apps.companies.models import Company, CompanyFile, CompanySettings
 from apps.realtime.utils import is_muted, notify_company
+from apps.trash.models import DeletedRecord
 
 from apps.modules.access import RESOURCE_APPS
 
@@ -28,6 +29,7 @@ EXTRA_KEYS = {
     Profile: "members",
     CompanySettings: "settings",
     Company: "company",
+    DeletedRecord: "trash",  # mục Đã xoá: chỉ owner / admin nhận (audience mặc định)
 }
 MODEL_KEYS = {**{r.model: r.key for r in RESOURCES}, **EXTRA_KEYS}
 BY_KEY = {r.key: r for r in RESOURCES}

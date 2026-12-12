@@ -54,6 +54,7 @@ RESOURCE_APPS: dict[str, tuple[str, ...]] = {
     "members": ("members", "employment", "factories", "action-logs"),
     "files": ("files", "workers", "approvals", "guides", "recruitment"),
     "settings": ("settings",),
+    "trash": ("action-logs",),  # mục Đã xoá nằm trong app Nhật ký thao tác
 }
 
 
