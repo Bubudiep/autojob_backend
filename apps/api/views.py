@@ -6,6 +6,7 @@ from rest_framework import serializers, status, viewsets
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter, SearchFilter
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -15,8 +16,10 @@ from apps.approvals.models import ApprovalRequest
 from apps.audit.personal_data import ERASED_NAME, erase_worker, log_access
 from apps.audit.recorder import record
 from apps.companies.models import CompanySettings
+from apps.companies.serializers import CompanyFileSerializer
 from apps.companies.tenancy import HasCompanyAccess
 from apps.companies.uid import allocate as allocate_uid
+from apps.companies.views import CompanyFileViewSet
 from apps.console.serializers import AccountSerializer
 from apps.modules.access import RESOURCE_APPS, AppEnabled
 from apps.payroll.models import Advance, SalaryHold
@@ -411,3 +414,87 @@ class WorkerEraseView(APIView):
         if not (request.data.get("reason") or "").strip():
             raise ValidationError({"reason": "Ghi lý do (vd: NLĐ yêu cầu xoá dữ liệu ngày …)."})
         return Response(erase_worker(request, worker))
+
+def run_create(viewset_cls, request, data):
+    """Tạo bản ghi qua đúng viewset (quyền, phạm vi staff, luật ghi, UID, nhật ký) như gọi POST riêng lẻ."""
+    view = viewset_cls(request=request, format_kwarg=None, action="create", kwargs={})
+    view.check_permissions(request)
+    serializer = view.get_serializer(data=data)
+    serializer.is_valid(raise_exception=True)
+    view.perform_create(serializer)
+    return serializer
+
+
+class QuickWorkerCreateView(APIView):
+    """POST /api/workers/quick-create/ (multipart) — AJ-208, như QuickWorkerAccountDialog bản gốc.
+
+    Một lần tạo: hồ sơ NLĐ (+ UID) → ảnh CCCD mặt trước / sau + phiên bản CCCD → lịch sử đi làm (+ UID, snapshot).
+    Mọi bước đi qua viewset tương ứng nên giữ nguyên quyền / phạm vi staff / luật ghi; lỗi ở bước nào thì
+    huỷ toàn bộ (kể cả file ảnh đã lưu).
+    Field: full_name, phone, cccd, cccd_issue_date, date_of_birth, gender, address, bank_*, factory, join_date,
+    main_house, recruiter_staff, employee_code, note, front_image, back_image.
+    """
+
+    permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
+    required_apps = RESOURCE_APPS["workers"]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
+    REQUIRED = {"full_name": "Nhập tên thật", "phone": "Nhập số điện thoại", "cccd": "Nhập số CCCD",
+                "date_of_birth": "Nhập ngày sinh", "cccd_issue_date": "Nhập ngày cấp CCCD",
+                "address": "Nhập địa chỉ thường trú", "factory": "Chọn nhà máy", "join_date": "Nhập ngày vào làm"}
+    WORKER_FIELDS = ("full_name", "phone", "cccd", "cccd_issue_date", "date_of_birth", "gender", "address",
+                     "bank_name", "bank_account_number", "bank_account_name", "bank_account_note")
+
+    def post(self, request):
+        if request.role not in ("owner", "admin", "staff"):
+            raise PermissionDenied("Chỉ nhân viên / quản trị tạo nhanh hồ sơ.")
+        data = request.data
+        val = {k: (data.get(k) or "").strip() if isinstance(data.get(k), str) else data.get(k) for k in data}
+        errors = {k: msg for k, msg in self.REQUIRED.items() if not val.get(k)}
+        if errors:
+            raise ValidationError(errors)
+        cccd = "".join(ch for ch in val["cccd"] if ch.isdigit())
+        dup = Worker.objects.filter(company=request.company, cccd=cccd).first() if cccd else None
+        if dup is not None:
+            raise ValidationError({"cccd": f"CCCD này đã có hồ sơ: {dup.full_name or dup.uid} (UID {dup.uid or '—'})."})
+
+        saved_files = []
+        try:
+            with transaction.atomic():
+                worker = run_create(VIEWSETS["workers"], request, {
+                    **{k: val.get(k) or "" for k in self.WORKER_FIELDS},
+                    "date_of_birth": val["date_of_birth"], "cccd_issue_date": val["cccd_issue_date"],
+                    "approval_status": "approved", "status": "active",
+                }).instance
+                version = None
+                images = {}
+                for side in ("front_image", "back_image"):
+                    upload = request.FILES.get(side)
+                    if upload is not None:
+                        # ảnh CCCD đi theo app Lao động, không cần bật app Tài liệu
+                        view = CompanyFileViewSet(request=request, format_kwarg=None, action="create", kwargs={})
+                        fs = CompanyFileSerializer(data={"file": upload, "category": "documents"},
+                                                   context=view.get_serializer_context())
+                        fs.is_valid(raise_exception=True)
+                        view.perform_create(fs)
+                        f = fs.instance
+                        saved_files.append(f)
+                        images[side] = f.pk
+                if images:
+                    version = run_create(VIEWSETS["cccd-versions"], request, {
+                        "worker": worker.pk, "cccd_number": worker.cccd, "is_current": True, **images,
+                    }).instance
+                history = run_create(VIEWSETS["employment-histories"], request, {
+                    "worker": worker.pk, "factory": val["factory"], "join_date": val["join_date"],
+                    "status": "working", "main_house": val.get("main_house") or None,
+                    "recruiter_staff": val.get("recruiter_staff") or (request.user.pk if request.role == "staff" else None),
+                    "employee_code": "".join(ch for ch in (val.get("employee_code") or "") if ch.isalnum()),
+                    "cccd_version": version.pk if version else None,
+                    "worker_name_snapshot": worker.full_name, "worker_cccd_snapshot": worker.cccd,
+                    "worker_address_snapshot": worker.address, "note": val.get("note") or "",
+                }).instance
+        except Exception:
+            for f in saved_files:
+                f.file.delete(save=False)
+            raise
+        return Response({"worker": worker.pk, "uid": worker.uid, "employment_history": history.pk,
+                         "history_uid": history.uid, "cccd_version": version.pk if version else None}, status=201)

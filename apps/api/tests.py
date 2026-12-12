@@ -1429,3 +1429,51 @@ class SalaryEstimateTests(TestCase):
         admin = User.objects.create_user("ad", "x", company=c, role="admin")
         res = client_for(admin, c).get(f"/api/salary-estimate/?month=2026-06&worker={w.pk}")
         self.assertEqual(res.data["wage"], 1_200_000)
+
+
+class QuickWorkerCreateTests(TmpMediaMixin, TestCase):
+    """AJ-208: tạo nhanh hồ sơ + ảnh CCCD + lịch sử đi làm trong 1 lần, lỗi thì huỷ hết."""
+
+    def setUp(self):
+        self.c = Company.objects.create(code="qc", name="QC")
+        self.f = Factory.objects.create(company=self.c, name="F")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+
+    def payload(self, **extra):
+        return {"full_name": "Nguyễn Văn A", "phone": "0912 345 678", "cccd": "001234567890",
+                "date_of_birth": "2000-01-02", "cccd_issue_date": "2021-05-06", "address": "Bắc Giang",
+                "gender": "Nam", "factory": self.f.pk, "join_date": "2026-12-01", "employee_code": "NV-01", **extra}
+
+    def test_create_all(self):
+        from apps.workforce.models import CccdVersion
+
+        api = client_for(self.admin, self.c)
+        res = api.post("/api/workers/quick-create/", self.payload(
+            front_image=SimpleUploadedFile("t.jpg", b"jpg", "image/jpeg"),
+            back_image=SimpleUploadedFile("s.jpg", b"jpg", "image/jpeg")), format="multipart")
+        self.assertEqual(res.status_code, 201, res.data)
+        w = Worker.objects.get(pk=res.data["worker"])
+        self.assertEqual((w.phone, w.uid), ("0912345678", res.data["uid"]))
+        self.assertTrue(w.uid.startswith("QC"))
+        v = CccdVersion.objects.get(pk=res.data["cccd_version"])
+        self.assertTrue(v.front_image_id and v.back_image_id and v.is_current)
+        h = EmploymentHistory.objects.get(pk=res.data["employment_history"])
+        self.assertEqual((h.employee_code, h.worker_cccd_snapshot, h.cccd_version_id, h.status),
+                         ("NV01", "001234567890", v.pk, "working"))
+        res = api.post("/api/workers/quick-create/", self.payload(), format="multipart")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("cccd", res.data)
+        res = api.post("/api/workers/quick-create/", {"full_name": "B"}, format="multipart")
+        self.assertIn("factory", res.data)
+
+    def test_staff_out_of_scope_rolls_back(self):
+        staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        before = CompanyFile.objects.count()
+        res = client_for(staff, self.c).post("/api/workers/quick-create/", self.payload(
+            front_image=SimpleUploadedFile("t.jpg", b"jpg", "image/jpeg")), format="multipart")
+        self.assertEqual(res.status_code, 403, res.data)
+        self.assertFalse(Worker.objects.filter(company=self.c).exists())
+        self.assertEqual(CompanyFile.objects.count(), before)
+        res = client_for(User.objects.create_user("w", "x", company=self.c, role="worker"), self.c).post(
+            "/api/workers/quick-create/", self.payload(), format="multipart")
+        self.assertEqual(res.status_code, 403)
