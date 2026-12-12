@@ -15,7 +15,8 @@ from apps.accounts.models import User
 from apps.approvals.models import Complaint
 from apps.chat.models import ChatJoinRequest
 from apps.payroll.models import Advance, SalaryHold
-from apps.workforce.models import Worker
+from apps.workforce.history_rules import enforce_history
+from apps.workforce.models import EmploymentHistory, Worker
 
 ADVANCE_ADMIN_FIELDS = ("admin_note", "resolved_at", "disbursed", "disbursed_at",
                         "recovery_status", "recovery_note", "recovered_at")
@@ -77,6 +78,8 @@ def enforce(request, model, serializer) -> None:
     is_create = instance is None
     if model is Worker:
         _validate_worker_numbers(data)
+    if model is EmploymentHistory and role != User.Role.WORKER:
+        enforce_history(request, data, instance)
 
     if role == User.Role.WORKER:
         if is_create:

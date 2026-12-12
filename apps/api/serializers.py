@@ -57,16 +57,16 @@ def build_serializer(resource: Resource) -> type[serializers.ModelSerializer]:
         for name in server_filled & field_names
         if name not in resource.read_only_fields
     }
-    meta = type(
-        "Meta",
-        (),
-        {
-            "model": model,
-            "exclude": ("company",),
-            "read_only_fields": ("legacy_id", "created_at", "updated_at", *resource.read_only_fields),
-            "extra_kwargs": extra_kwargs,
-        },
-    )
+    meta_attrs = {
+        "model": model,
+        "exclude": ("company",),
+        "read_only_fields": ("legacy_id", "created_at", "updated_at", *resource.read_only_fields),
+        "extra_kwargs": extra_kwargs,
+    }
+    if resource.key == "employment-histories":
+        # "1 lần Đang làm / NLĐ" kiểm tra sau khi server suy ra trạng thái từ ngày nghỉ (history_rules)
+        meta_attrs["validators"] = []
+    meta = type("Meta", (), meta_attrs)
     attrs: dict = {"Meta": meta}
     for name in fk_names:
         attrs[f"{name}_label"] = serializers.SerializerMethodField()

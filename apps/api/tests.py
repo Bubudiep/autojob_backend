@@ -1535,6 +1535,57 @@ class WorkerCccdImageTests(TmpMediaMixin, TestCase):
         self.assertEqual(client_for(wuser, c).delete(f"/api/workers/{w.pk}/cccd-image/?side=front").status_code, 403)
 
 
+class EmploymentHistoryRulesTests(TestCase):
+    """AJ-204: snapshot từ hồ sơ, trạng thái theo ngày nghỉ, 1 lần Đang làm, thâm niên, phiên bản CCCD."""
+
+    def test_rules(self):
+        from apps.workforce.models import CccdVersion
+
+        c = Company.objects.create(code="eh", name="EH")
+        f1, f2 = Factory.objects.create(company=c, name="F1"), Factory.objects.create(company=c, name="F2")
+        admin = client_for(User.objects.create_user("ad", "x", company=c, role="admin"), c)
+        w = Worker.objects.create(company=c, full_name="Lê Văn B", cccd="001234567890", address="Hà Nội",
+                                  date_of_birth=date(2000, 1, 1))
+        today = timezone.localdate()
+
+        res = admin.post("/api/employment-histories/", {"worker": w.pk, "factory": f1.pk, "status": "working",
+                                                         "join_date": str(today - timedelta(days=40)),
+                                                         "leave_date": str(today - timedelta(days=10))}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        h1 = EmploymentHistory.objects.get(pk=res.data["id"])
+        self.assertEqual((h1.status, h1.worker_name_snapshot, h1.worker_cccd_snapshot, h1.worker_address_snapshot),
+                         ("left", "Lê Văn B", "001234567890", "Hà Nội"))  # nghỉ rồi dù client gửi working
+        v = CccdVersion.objects.get(worker=w)
+        self.assertEqual((h1.cccd_version_id, v.is_current), (v.pk, True))
+
+        res = admin.post("/api/employment-histories/", {"worker": w.pk, "factory": f2.pk, "status": "left",
+                                                         "join_date": str(today - timedelta(days=5))}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        h2 = EmploymentHistory.objects.get(pk=res.data["id"])
+        self.assertEqual((h2.status, h2.accumulated_seniority_days, h2.cccd_version_id), ("working", 30, v.pk))
+
+        res = admin.post("/api/employment-histories/", {"worker": w.pk, "factory": f1.pk, "status": "working",
+                                                         "join_date": str(today)}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("F2", str(res.data), res.data)  # đang làm ở F2
+
+        res = admin.patch(f"/api/employment-histories/{h2.pk}/", {"leave_date": str(today - timedelta(days=6))},
+                          format="json")
+        self.assertIn("leave_date", res.data)  # nghỉ trước ngày vào
+        res = admin.patch(f"/api/employment-histories/{h2.pk}/", {"worker_cccd_snapshot": "123"}, format="json")
+        self.assertIn("worker_cccd_snapshot", res.data)
+        res = admin.patch(f"/api/employment-histories/{h2.pk}/", {"worker_cccd_snapshot": "009 876 543 210"},
+                          format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        h2.refresh_from_db()
+        self.assertEqual((h2.worker_cccd_snapshot, h2.cccd_version.cccd_number), ("009876543210", "009876543210"))
+        res = admin.patch(f"/api/employment-histories/{h2.pk}/", {"cccd_version": v.pk}, format="json")
+        self.assertIn("cccd_version", res.data)  # phiên bản của số khác
+        res = admin.patch(f"/api/employment-histories/{h2.pk}/", {"leave_date": str(today)}, format="json")
+        h2.refresh_from_db()
+        self.assertEqual(h2.status, "left")
+
+
 class WorkforceChecksTests(TestCase):
     """AJ-501: CCCD làm nhiều nhà máy, ảnh CCCD 7 ngày, mã NV trùng."""
 
