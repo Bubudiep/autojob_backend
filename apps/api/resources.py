@@ -88,6 +88,8 @@ RESOURCES: list[Resource] = [
     Resource("salary-holds", payroll.SalaryHold, search=("worker_name", "employee_code"),
              filters=("worker", "status", "staff", "factory"), worker_path="worker__user",
              creator_fields=("staff",), staff_own=("staff",), staff_no_delete=True),
+    Resource("employee-monthly-hours", payroll.EmployeeMonthlyHours, filters=("employment_history", "month"),
+             ordering=("month",), admin_only=True),
     # --- Phê duyệt ---
     Resource("approval-requests", approvals.ApprovalRequest, search=("title",), filters=("status", "creator")),
     Resource("approval-responses", approvals.ApprovalResponse, filters=("request", "admin", "status")),

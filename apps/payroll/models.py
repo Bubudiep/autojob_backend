@@ -166,3 +166,19 @@ class SalaryHold(TenantModel):
         ordering = ("-created_at",)
         verbose_name = "Giữ lương"
         verbose_name_plural = "Giữ lương"
+
+class EmployeeMonthlyHours(TenantModel):
+    """Số giờ HC / TC của một lần đi làm theo tháng (nhập Excel) — dùng xếp hạng giờ công (AJ-303 / AJ-502)."""
+
+    employment_history = models.ForeignKey(EmploymentHistory, on_delete=models.CASCADE, related_name="monthly_hours")
+    month = models.CharField("Tháng (YYYY-MM)", max_length=7, db_index=True)
+    regular_hours = models.DecimalField("Giờ HC", max_digits=8, decimal_places=2, default=0)
+    overtime_hours = models.DecimalField("Giờ TC", max_digits=8, decimal_places=2, default=0)
+
+    class Meta(TenantModel.Meta):
+        ordering = ("-month",)
+        constraints = [
+            models.UniqueConstraint(fields=("employment_history", "month"), name="uniq_monthly_hours_history_month"),
+        ]
+        verbose_name = "Giờ công tháng"
+        verbose_name_plural = "Giờ công tháng"

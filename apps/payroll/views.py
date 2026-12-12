@@ -15,7 +15,7 @@ from apps.audit.models import StaffActionLog
 from apps.companies.tenancy import HasCompanyAccess, is_company_admin
 from apps.modules.access import AppEnabled
 
-from . import excel_import
+from . import excel_import, monthly_hours
 
 KINDS = {
     "attendance": (excel_import.import_attendance, "attendance-batches", "check công", "mau_check_cong"),
@@ -81,4 +81,56 @@ class PayrollTemplateView(_Base):
         data = excel_import.template_workbook(kind, request.company, month)
         res = HttpResponse(data, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         res["Content-Disposition"] = f'attachment; filename="{filename}_{month}.xlsx"'
+        return res
+
+
+class _RankingBase(APIView):
+    """Giờ công tháng + xếp hạng — chỉ quản trị công ty (như bản gốc requireCompanyAdmin)."""
+
+    permission_classes = [IsAuthenticated, IsCompanyAdmin, AppEnabled]
+    required_apps = ("rankings",)
+
+
+class RankingView(_RankingBase):
+    """GET /api/rankings/?view=hours&month_from=&month_to=&factory=&employee_code=&worker_name=&status=&metric=
+    GET /api/rankings/?view=seniority&factory=&join_from=&join_to="""
+
+    def get(self, request):
+        from apps.workforce.models import Factory
+
+        params, today = request.query_params, timezone.localdate()
+        if params.get("view") == "seniority":
+            rows = monthly_hours.seniority_ranking(request.company, params, today)
+        else:
+            rows = monthly_hours.hours_ranking(request.company, params, today)
+        factories = list(Factory.objects.filter(company=request.company).order_by("name").values("id", "name"))
+        return Response({"rows": rows, "factories": factories})
+
+
+class RankingImportView(_RankingBase):
+    """POST /api/rankings/import/ (multipart: file, action=preview|commit)."""
+
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        upload = request.FILES.get("file")
+        action = request.data.get("action")
+        if upload is None or action not in ("preview", "commit"):
+            return Response({"detail": "Cần file và action = preview | commit."}, status=400)
+        result = monthly_hours.import_hours(request.company, upload, commit=action == "commit")
+        if result["committed"]:
+            StaffActionLog.objects.create(
+                company=request.company, actor=request.user, actor_role_snapshot=request.role,
+                target_collection="employee-monthly-hours", action=StaffActionLog.Action.CREATE,
+                note=f"Nhập giờ công tháng từ Excel: {upload.name}",
+                after={"created": result["created"], "updated": result["updated"], "errors": len(result["errors"])},
+            )
+        return Response(result)
+
+
+class RankingTemplateView(_RankingBase):
+    def get(self, request):
+        res = HttpResponse(monthly_hours.template_bytes(request.company),
+                           content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        res["Content-Disposition"] = 'attachment; filename="mau_gio_cong_thang.xlsx"'
         return res

@@ -30,6 +30,7 @@ RESOURCE_APPS: dict[str, tuple[str, ...]] = {
     "salary-items": ("payroll",),
     "advances": ("advances",),
     "salary-holds": ("salary-holds",),
+    "employee-monthly-hours": ("rankings",),
     # Yêu cầu
     "approval-requests": ("approvals",),
     "approval-responses": ("approvals",),

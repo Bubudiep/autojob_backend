@@ -44,6 +44,7 @@ from apps.payroll.models import (
     AttendanceBatch,
     AttendanceItem,
     AttendanceRecord,
+    EmployeeMonthlyHours,
     SalaryBatch,
     SalaryHold,
     SalaryItem,
@@ -432,7 +433,15 @@ class PocketBaseImporter:
                 "hometown_snapshot": s(x.get("hometown_snapshot")),
                 "cccd_issue_date": d(x.get("cccd_issue_date")),
                 "legacy_ref": s(x.get("employment_histories")),
+                "accumulated_seniority_days": intn(x.get("accumulated_seniority_days")) or 0,
             }, required=("worker", "factory", "join_date"))
+        for x in self.load("employee_monthly_hours"):
+            ctx = f"employee_monthly_hours/{x['id']}"
+            self.upsert(EmployeeMonthlyHours, "employee_monthly_hours", x, {
+                "employment_history": r("employment_histories", x.get("employment_history"), ctx),
+                "month": s(x.get("month"))[:7], "regular_hours": num(x.get("regular_hours")),
+                "overtime_hours": num(x.get("overtime_hours")),
+            }, required=("employment_history",))
 
         # --- Chấm công / lương ---
         for x in self.load("attendance"):

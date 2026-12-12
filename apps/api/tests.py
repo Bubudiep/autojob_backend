@@ -736,9 +736,9 @@ class AuditLogTests(TmpMediaMixin, TestCase):
         self.assertEqual((logs[0].actor, logs[0].actor_role_snapshot), (self.admin, "admin"))
 
     def test_target_user_and_worker_actions(self):
-        client_for(self.admin, self.c).patch(f"/api/workers/{self.worker.id}/", {"phone": "0911"}, format="json")
+        client_for(self.admin, self.c).patch(f"/api/workers/{self.worker.id}/", {"phone": "0911 222 333"}, format="json")
         log = self.logs()[-1]
-        self.assertEqual((log.target_user, log.before, log.after), (self.wuser, {"phone": "0900"}, {"phone": "0911"}))
+        self.assertEqual((log.target_user, log.before, log.after), (self.wuser, {"phone": "0900"}, {"phone": "0911222333"}))
         # NLĐ tự gửi khiếu nại / tạm ứng → không ghi nhật ký thao tác staff
         n = len(self.logs())
         res = client_for(self.wuser, self.c).post("/api/advances/", {"amount": 100_000}, format="json")
@@ -875,9 +875,14 @@ class StrictRuleTests(TmpMediaMixin, TestCase):
         res = api.patch(f"/api/workers/{self.worker.id}/", {"status": "disabled"}, format="json")
         self.assertEqual(res.status_code, 403)
         # form gửi lại nguyên giá trị cũ → vẫn lưu được
-        res = api.patch(f"/api/workers/{self.worker.id}/", {"status": "active", "phone": "0988"}, format="json")
+        res = api.patch(f"/api/workers/{self.worker.id}/", {"status": "active", "phone": "0988777666"}, format="json")
         self.assertEqual(res.status_code, 200, res.data)
         self.assertEqual(api.patch(f"/api/workers/{self.worker.id}/", {"chat_blocked": True}, format="json").status_code, 403)
+        # SĐT 10 số, CCCD 12 số (như form gốc)
+        bad = api.patch(f"/api/workers/{self.worker.id}/", {"phone": "0988", "cccd": "123"}, format="json")
+        self.assertEqual((bad.status_code, sorted(bad.data)), (400, ["cccd", "phone"]))
+        ok = api.patch(f"/api/workers/{self.worker.id}/", {"cccd": "001 099 012 345"}, format="json")
+        self.assertEqual(ok.data["cccd"], "001099012345")
         res = client_for(self.admin, self.c).patch(f"/api/workers/{self.worker.id}/", {"status": "disabled"}, format="json")
         self.assertEqual(res.status_code, 200)
 
@@ -1171,3 +1176,64 @@ class PermissionMatrixTests(TmpMediaMixin, TestCase):
         self.assertTrue(res["Content-Disposition"].startswith("attachment"))
         pid = api.post("/api/files/", {"file": SimpleUploadedFile("a.png", b"png", "image/png")}, format="multipart").data["id"]
         self.assertTrue(api.get(f"/api/files/{pid}/download/?inline=1")["Content-Disposition"].startswith("inline"))
+
+
+class RankingTests(TmpMediaMixin, TestCase):
+    """AJ-303 / AJ-502: nhập giờ công tháng (xem trước / ghi), xếp hạng giờ công và thâm niên."""
+
+    def setUp(self):
+        self.c = Company.objects.create(code="rk", name="RK")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        self.staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        self.f = Factory.objects.create(company=self.c, name="Compal")
+        today = timezone.localdate()
+        self.wa = Worker.objects.create(company=self.c, full_name="An")
+        self.wb = Worker.objects.create(company=self.c, full_name="Bình")
+        self.ha = EmploymentHistory.objects.create(company=self.c, worker=self.wa, factory=self.f, uid="RK26010001",
+                                                   employee_code="NV1", worker_name_snapshot="An",
+                                                   join_date=today - timedelta(days=100), accumulated_seniority_days=50)
+        self.hb = EmploymentHistory.objects.create(company=self.c, worker=self.wb, factory=self.f, uid="RK26010002",
+                                                   employee_code="NV2", worker_name_snapshot="Bình",
+                                                   join_date=today - timedelta(days=120))
+        self.api = client_for(self.admin, self.c)
+
+    def upload(self, rows, action):
+        header = ["UID lịch sử", "Mã NV", "Họ tên", "Tháng", "Số giờ HC", "Số giờ TC"]
+        return self.api.post("/api/rankings/import/", {"file": xlsx_upload("h.xlsx", header, rows), "action": action},
+                             format="multipart")
+
+    def test_import_and_rank(self):
+        from apps.payroll.models import EmployeeMonthlyHours
+
+        rows = [
+            ["RK26010001", "nv1", "An", "2026-01", 200, 30],
+            ["RK26010002", "NV2", "Bình", "01/2026", "180,5", 60],
+            ["RK26010002", "NV2", "Bình", date(2026, 2, 1), 100, 0],
+            ["RK26010002", "NV9", "Bình", "2026-03", 10, 0],   # sai mã NV
+            ["RK99", "NV2", "", "2026-03", 10, 0],             # không có UID
+            ["RK26010001", "NV1", "An", "2026-04", 0, 0],      # cả hai = 0
+        ]
+        res = self.upload(rows, "preview")
+        self.assertEqual((res.data["created"], len(res.data["errors"]), res.data["committed"]), (3, 3, False))
+        self.assertEqual(EmployeeMonthlyHours.objects.count(), 0)
+        res = self.upload(rows, "commit")
+        self.assertTrue(res.data["committed"])
+        # nhập lại tháng 1 của An → cập nhật, có số cũ
+        res = self.upload([["RK26010001", "NV1", "An", "2026-01", 210, 30]], "preview")
+        self.assertEqual(res.data["rows"][0]["action"], "update")
+        self.assertEqual(res.data["rows"][0]["previous"], {"regular_hours": 200.0, "overtime_hours": 30.0})
+
+        data = self.api.get("/api/rankings/", {"month_from": "2026-01", "month_to": "2026-02"}).data
+        self.assertEqual([(r["worker_name"], r["total_hours"], r["rank"]) for r in data["rows"]],
+                         [("Bình", 340.5, 1), ("An", 230.0, 2)])
+        data = self.api.get("/api/rankings/", {"month_from": "2026-01", "month_to": "2026-02", "metric": "tc"}).data
+        self.assertEqual(data["rows"][0]["worker_name"], "Bình")
+        data = self.api.get("/api/rankings/", {"month_from": "2026-01", "month_to": "2026-01", "employee_code": "nv1"}).data
+        self.assertEqual([r["worker_name"] for r in data["rows"]], ["An"])
+
+    def test_seniority_and_permissions(self):
+        rows = self.api.get("/api/rankings/", {"view": "seniority"}).data["rows"]
+        self.assertEqual([(r["worker_name"], r["seniority_days"]) for r in rows], [("An", 150), ("Bình", 120)])
+        self.assertEqual(client_for(self.staff, self.c).get("/api/rankings/", {"view": "seniority"}).status_code, 403)
+        self.assertEqual(self.api.get("/api/rankings/", {"month_from": "2026-05", "month_to": "2026-01"}).status_code, 400)
+        self.assertEqual(self.api.get("/api/rankings/template/").status_code, 200)

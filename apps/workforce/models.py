@@ -171,6 +171,7 @@ class EmploymentHistory(TenantModel):
     hometown_snapshot = models.CharField(max_length=255, blank=True)
     cccd_issue_date = models.DateField(null=True, blank=True)
     legacy_ref = models.CharField(max_length=255, blank=True)
+    accumulated_seniority_days = models.PositiveIntegerField("Thâm niên cộng dồn (ngày)", default=0)
 
     class Meta:
         ordering = ("-join_date", "-created_at")

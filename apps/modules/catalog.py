@@ -25,6 +25,8 @@ DEFAULT_APPS = [
      "Đề nghị tạm ứng, duyệt, giải ngân bằng QR chuyển khoản và theo dõi thu hồi."),
     ("salary-holds", "Giữ lương", "Công & lương", "LuPiggyBank", [], False,
      "Các khoản giữ lương và lịch hoàn trả."),
+    ("rankings", "Xếp hạng giờ công", "Công & lương", "LuTrophy", ADMIN, False,
+     "Nhập giờ HC / TC theo tháng, xếp hạng người lao động theo giờ công và thâm niên."),
     ("approvals", "Phê duyệt", "Yêu cầu", "LuClipboardCheck", STAFF, False,
      "Duyệt tài khoản mới và các yêu cầu cần xác nhận."),
     ("complaints", "Khiếu nại", "Yêu cầu", "LuMessageSquareWarning", [], False,

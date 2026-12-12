@@ -21,7 +21,7 @@ from django.utils import timezone
 from apps.accounts.models import User
 from apps.approvals.models import Complaint
 from apps.companies.models import Company
-from apps.payroll.models import Advance, AttendanceRecord, SalaryHold
+from apps.payroll.models import Advance, AttendanceRecord, EmployeeMonthlyHours, SalaryHold
 from apps.trash.models import DeletedRecord
 from apps.trash.services import move_to_trash
 from apps.workforce.models import EmploymentHistory, Factory, FactoryManager, Worker
@@ -201,6 +201,16 @@ class Command(BaseCommand):
                       admin_note="Đã kiểm tra" if status != "pending" else "",
                       resolved_at=timezone.now() if status != "pending" else None)
 
+        # Giờ công 3 tháng gần nhất (xếp hạng giờ công)
+        for h in EmploymentHistory.objects.filter(company=c, legacy_id__startswith=TAG):
+            for back in range(3):
+                first = (self.today.replace(day=1) - timedelta(days=back * 28)).replace(day=1)
+                if h.join_date > first.replace(day=28) or (h.leave_date and h.leave_date < first):
+                    continue
+                self._obj(EmployeeMonthlyHours, f"mh-{h.legacy_id[len(TAG):]}-{back}", employment_history=h,
+                          month=first.strftime("%Y-%m"), regular_hours=r.choice([176, 192, 208]),
+                          overtime_hours=r.choice([0, 12, 24, 40, 56]))
+
         self._seed_trash(admin, workers, fox)
         self.stdout.write(self.style.SUCCESS(
             f"Đã tạo dữ liệu mẫu cho {c.name}: {len(workers)} NLĐ, 3 nhà máy, staff demo.qlnm / demo.nvtd, "
@@ -229,7 +239,7 @@ class Command(BaseCommand):
         counts = {}
         trash = DeletedRecord.objects.filter(company=c, snapshot__0__fields__legacy_id__startswith=TAG)
         counts["Đã xoá"] = trash.delete()[0]
-        for model in (SalaryHold, Advance, Complaint, AttendanceRecord, EmploymentHistory, Worker, FactoryManager, Factory):
+        for model in (SalaryHold, Advance, Complaint, AttendanceRecord, EmployeeMonthlyHours, EmploymentHistory, Worker, FactoryManager, Factory):
             counts[model.__name__] = model.objects.filter(**seed).delete()[0]
         counts["User"] = User.objects.filter(company=c, legacy_id__startswith=TAG).delete()[0]
         self.stdout.write(self.style.SUCCESS(f"Đã xoá dữ liệu mẫu của {c.name}: {counts}"))

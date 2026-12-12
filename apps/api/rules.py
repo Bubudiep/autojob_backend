@@ -6,6 +6,8 @@
 - Luồng trạng thái tạm ứng / khiếu nại / giữ lương theo rule PocketBase bản gốc (newJob schema).
 """
 
+import re
+
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
@@ -73,6 +75,8 @@ def enforce(request, model, serializer) -> None:
     role = request.role
     data, instance = serializer.validated_data, serializer.instance
     is_create = instance is None
+    if model is Worker:
+        _validate_worker_numbers(data)
 
     if role == User.Role.WORKER:
         if is_create:
@@ -188,3 +192,27 @@ def _admin_advance(data: dict, instance) -> None:
         if recovery != "none" and not disbursed:
             raise ValidationError({"recovery_status": "Chỉ ghi thu hồi cho đơn đã chi tiền."})
         data["recovered_at"] = now if recovery == "recovered" else None
+
+
+def _digits(value) -> str:
+    return re.sub(r"\D", "", str(value or ""))
+
+
+def _validate_worker_numbers(data: dict) -> None:
+    """Như form tạo nhanh NLĐ của bản gốc: SĐT đúng 10 số, CCCD đúng 12 số (CMND cũ 9 số). Lưu dạng chỉ có số.
+
+    Chỉ kiểm tra field được gửi lên → dữ liệu import cũ chưa chuẩn vẫn sửa được field khác.
+    """
+    errors = {}
+    if data.get("phone"):
+        phone = _digits(data["phone"])
+        if len(phone) != 10:
+            errors["phone"] = "Số điện thoại phải có đúng 10 chữ số."
+        data["phone"] = phone
+    if data.get("cccd"):
+        cccd = _digits(data["cccd"])
+        if len(cccd) not in (9, 12):
+            errors["cccd"] = "CCCD phải có đúng 12 chữ số (CMND cũ 9 số)."
+        data["cccd"] = cccd
+    if errors:
+        raise ValidationError(errors)
