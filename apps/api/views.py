@@ -56,6 +56,10 @@ class ResourceViewSet(viewsets.ModelViewSet):
         elif request.role == Account.Role.STAFF:
             qs = self._staff_filter(qs)
 
+        # Lao động đã tuyển (bản gốc staff/recruited): NLĐ có lần đi làm do mình tuyển
+        if model is Worker and request.query_params.get("recruited_by_me") in TRUE_VALUES:
+            qs = qs.filter(employment_histories__recruiter_staff=request.user).distinct()
+
         for name in res.filters:
             value = request.query_params.get(name)
             if value in (None, ""):

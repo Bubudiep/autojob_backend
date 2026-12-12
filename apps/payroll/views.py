@@ -4,6 +4,8 @@ POST /api/imports/<attendance|salary>/            multipart: file, month (YYYY-M
 GET  /api/imports/<attendance|salary>/template/?month=YYYY-MM   → file Excel mẫu
 """
 
+import re
+
 from django.http import Http404, HttpResponse
 from django.utils import timezone
 from rest_framework.parsers import FormParser, MultiPartParser
@@ -15,7 +17,7 @@ from apps.audit.models import StaffActionLog
 from apps.companies.tenancy import HasCompanyAccess, is_company_admin
 from apps.modules.access import AppEnabled
 
-from . import excel_import, monthly_hours
+from . import excel_import, hour_stats, last_working_day, monthly_hours
 
 KINDS = {
     "attendance": (excel_import.import_attendance, "attendance-batches", "check công", "mau_check_cong"),
@@ -134,3 +136,52 @@ class RankingTemplateView(_RankingBase):
                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
         res["Content-Disposition"] = 'attachment; filename="mau_gio_cong_thang.xlsx"'
         return res
+
+
+class IsStaffOrAdmin(HasCompanyAccess):
+    message = "Chỉ nhân viên / quản trị công ty xem được thống kê giờ công."
+
+    def has_permission(self, request, view):
+        return super().has_permission(request, view) and request.role in ("owner", "admin", "staff")
+
+
+class HourStatsView(APIView):
+    """GET /api/hour-stats/?month=YYYY-MM — giờ công theo người tuyển (staff: chỉ người mình tuyển)."""
+
+    permission_classes = [IsAuthenticated, IsStaffOrAdmin]
+
+    def get(self, request):
+        month = request.query_params.get("month") or timezone.localdate().strftime("%Y-%m")
+        if not excel_import.MONTH_RE.match(month):
+            return Response({"month": "Tháng phải có dạng YYYY-MM."}, status=400)
+        staff = None if is_company_admin(request) else request.user
+        return Response(hour_stats.build(request.company, month, staff_user=staff))
+
+
+class LastWorkingDayView(APIView):
+    """POST /api/tools/last-working-day/ (multipart) — công cụ tìm ngày công cuối từ bảng công Excel, không lưu gì.
+
+    action=inspect: file, sheet? → danh sách sheet + 20 dòng đầu để chọn cột.
+    action=process | export: file, sheet, layout, header_row, employee_code_column, employee_name_column?,
+        date_column + hours_column (dọc) hoặc date_start_column + date_end_column (ngang) → kết quả / file Excel.
+    """
+
+    permission_classes = [IsAuthenticated, IsStaffOrAdmin]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def post(self, request):
+        upload, data = request.FILES.get("file"), request.data
+        if upload is None:
+            return Response({"file": "Chưa chọn file."}, status=400)
+        action = data.get("action") or "inspect"
+        if action == "inspect":
+            return Response(last_working_day.inspect(upload, data.get("sheet") or None))
+        results = last_working_day.process(upload, data.get("sheet") or "", data.get("layout") or "", data)
+        if action == "export":
+            base = re.sub(r"[^A-Za-z0-9_-]+", "_", re.sub(r"\.(xlsx|xlsm)$", "", upload.name, flags=re.I)) or "ket_qua"
+            res = HttpResponse(last_working_day.export_bytes(results),
+                               content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            res["Content-Disposition"] = f'attachment; filename="Ngay_cong_cuoi_{base}.xlsx"'
+            return res
+        found = sum(1 for r in results if r["last_working_day"])
+        return Response({"results": results, "total": len(results), "found": found, "empty": len(results) - found})

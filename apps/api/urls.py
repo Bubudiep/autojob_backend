@@ -2,6 +2,8 @@ from django.urls import path
 from rest_framework.routers import DefaultRouter
 
 from apps.payroll.views import (
+    HourStatsView,
+    LastWorkingDayView,
     PayrollImportView,
     PayrollTemplateView,
     RankingImportView,
@@ -21,6 +23,8 @@ router.register("trash", DeletedRecordViewSet, basename="trash")
 urlpatterns = [
     path("settings/", CompanySettingsView.as_view(), name="company-settings"),
     path("dashboard/stats/", DashboardStatsView.as_view(), name="dashboard-stats"),
+    path("hour-stats/", HourStatsView.as_view(), name="hour-stats"),
+    path("tools/last-working-day/", LastWorkingDayView.as_view(), name="last-working-day"),
     path("rankings/", RankingView.as_view(), name="rankings"),
     path("rankings/import/", RankingImportView.as_view(), name="rankings-import"),
     path("rankings/template/", RankingTemplateView.as_view(), name="rankings-template"),

@@ -1237,3 +1237,83 @@ class RankingTests(TmpMediaMixin, TestCase):
         self.assertEqual(client_for(self.staff, self.c).get("/api/rankings/", {"view": "seniority"}).status_code, 403)
         self.assertEqual(self.api.get("/api/rankings/", {"month_from": "2026-05", "month_to": "2026-01"}).status_code, 400)
         self.assertEqual(self.api.get("/api/rankings/template/").status_code, 200)
+
+
+class HourStatsTests(TmpMediaMixin, TestCase):
+    """AJ-502: giờ công tháng theo người tuyển; staff chỉ thấy người mình tuyển."""
+
+    def test_hour_stats(self):
+        from apps.payroll.models import AttendanceItem, SalaryItem
+
+        c = Company.objects.create(code="hs", name="HS")
+        admin = User.objects.create_user("ad", "x", company=c, role="admin")
+        st = User.objects.create_user("st", "x", company=c, role="staff", full_name="Lan")
+        f = Factory.objects.create(company=c, name="Compal")
+        w1 = Worker.objects.create(company=c, full_name="A")
+        w2 = Worker.objects.create(company=c, full_name="B")
+        EmploymentHistory.objects.create(company=c, worker=w1, factory=f, join_date=date(2026, 1, 1), recruiter_staff=st)
+        EmploymentHistory.objects.create(company=c, worker=w2, factory=f, join_date=date(2026, 1, 1))
+        AttendanceItem.objects.create(company=c, worker=w1, month="2026-06", round_no=1, summary={"r100": 10})
+        AttendanceItem.objects.create(company=c, worker=w1, month="2026-06", round_no=2, summary={"r100": 100, "r150": 20})
+        AttendanceItem.objects.create(company=c, worker=w2, month="2026-06", round_no=1, summary={},
+                                      rows=[{"hc_hours": 8, "ot_hours": 2}, {"hc_hours": 8, "ot_hours": 0}])
+        SalaryItem.objects.create(company=c, worker=w2, month="2026-07", round_no=1,
+                                  wage_lines=[{"rate": "100%", "hours": 200}, {"rate": "50%", "hours": 9}])
+        data = client_for(admin, c).get("/api/hour-stats/?month=2026-06").data
+        self.assertEqual(data["total_hours"], 138)
+        self.assertEqual([(g["recruiter_name"], g["hours"]) for g in data["groups"]], [("Lan", 120), ("Chưa gắn người tuyển", 18)])
+        mine = client_for(st, c).get("/api/hour-stats/?month=2026-06").data
+        self.assertEqual([r["full_name"] for r in mine["rows"]], ["A"])
+        jul = client_for(admin, c).get("/api/hour-stats/?month=2026-07").data
+        self.assertEqual((jul["rows"][0]["source"], jul["rows"][0]["hours"]), ("salary", 200))
+        wuser = User.objects.create_user("w", "x", company=c, role="worker")
+        self.assertEqual(client_for(wuser, c).get("/api/hour-stats/").status_code, 403)
+
+
+class ToolsTests(TmpMediaMixin, TestCase):
+    """AJ-207: công cụ ngày công cuối, danh sách lao động đã tuyển."""
+
+    def setUp(self):
+        self.c = Company.objects.create(code="tl", name="TL")
+        self.staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        self.api = client_for(self.staff, self.c)
+
+    def post(self, header, rows, **data):
+        return self.api.post("/api/tools/last-working-day/", {"file": xlsx_upload("cong.xlsx", header, rows), **data},
+                             format="multipart")
+
+    def test_vertical_and_horizontal(self):
+        rows = [["NV1", "A", date(2026, 6, 1), 8], ["NV1", "A", "03/06/2026", "8,5"], ["NV1", "A", 46177, 0],
+                ["NV2", "B", date(2026, 6, 2), 0]]
+        res = self.post(["Mã NV", "Họ tên", "Ngày", "Giờ"], rows, action="inspect")
+        self.assertEqual((res.data["sheets"], len(res.data["preview"])), (["Sheet"], 5))
+        mapping = {"sheet": "Sheet", "header_row": 0, "employee_code_column": 0, "employee_name_column": 1}
+        res = self.post(["Mã NV", "Họ tên", "Ngày", "Giờ"], rows, action="process", layout="vertical",
+                        date_column=2, hours_column=3, **mapping)
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual([(r["employee_code"], r["last_working_day"]) for r in res.data["results"]],
+                         [("NV1", "2026-06-03"), ("NV2", None)])
+        self.assertEqual((res.data["found"], res.data["empty"]), (1, 1))
+        # ngang, 1 người nhiều dòng
+        header = ["Mã NV", "Họ tên", date(2026, 6, 1), date(2026, 6, 2), date(2026, 6, 3)]
+        hrows = [["NV1", "A", 8, 8, None], [None, None, None, None, 4], ["NV2", "B", 8, None, None]]
+        res = self.post(header, hrows, action="export", layout="horizontal-multi", date_start_column=2,
+                        date_end_column=4, **mapping)
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res["Content-Disposition"].endswith('Ngay_cong_cuoi_cong.xlsx"'))
+        res = self.post(header, hrows, action="process", layout="horizontal-multi", date_start_column=2,
+                        date_end_column=4, **mapping)
+        self.assertEqual([r["last_working_day"] for r in res.data["results"]], ["2026-06-03", "2026-06-01"])
+
+    def test_recruited_filter(self):
+        f = Factory.objects.create(company=self.c, name="F")
+        mine = Worker.objects.create(company=self.c, full_name="Mine")
+        other = Worker.objects.create(company=self.c, full_name="Other")
+        EmploymentHistory.objects.create(company=self.c, worker=mine, factory=f, join_date=date(2026, 1, 1),
+                                         recruiter_staff=self.staff)
+        EmploymentHistory.objects.create(company=self.c, worker=other, factory=f, join_date=date(2026, 1, 1))
+        admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        rows = client_for(admin, self.c).get("/api/workers/?recruited_by_me=1").data["results"]
+        self.assertEqual(rows, [])
+        rows = self.api.get("/api/workers/?recruited_by_me=1").data["results"]
+        self.assertEqual([r["full_name"] for r in rows], ["Mine"])
