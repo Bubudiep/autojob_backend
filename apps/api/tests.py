@@ -956,3 +956,95 @@ class SeedDemoTests(TmpMediaMixin, TestCase):
         self.assertEqual(Worker.objects.filter(company=c).count(), 0)
         self.assertEqual(DeletedRecord.objects.filter(company=c).count(), 0)
         self.assertFalse(User.objects.filter(company=c, username__startswith="demo.").exists())
+
+
+def xlsx_upload(name, header, rows):
+    import io
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    wb.active.append(header)
+    for r in rows:
+        wb.active.append(r)
+    buf = io.BytesIO()
+    wb.save(buf)
+    return SimpleUploadedFile(name, buf.getvalue(),
+                              "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+class PayrollImportTests(TmpMediaMixin, TestCase):
+    """AJ-301 / AJ-303: nhập Excel check công / lương ở server, khớp UID hoặc mã NV + nhà máy, ngày serial Excel."""
+
+    def setUp(self):
+        self.c = Company.objects.create(code="pi", name="PI")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        self.staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        self.f = Factory.objects.create(company=self.c, name="Compal")
+        self.w1 = Worker.objects.create(company=self.c, full_name="A", uid="HL000001")
+        self.w2 = Worker.objects.create(company=self.c, full_name="B")
+        EmploymentHistory.objects.create(company=self.c, worker=self.w2, factory=self.f, join_date=date(2026, 1, 1),
+                                         employee_code="VA123")
+
+    def test_attendance_import(self):
+        from apps.payroll.models import AttendanceBatch, AttendanceItem
+
+        header = ["Mã tài khoản (UID)", "Mã nhân viên", "Nhà máy", "Họ tên", "Ngày", "Ca", "Lễ", "Giờ hành chính",
+                  "Giờ tăng ca", "100%", "130%"]
+        rows = [
+            ["hl000001", "", "", "A", date(2026, 6, 2), "Đêm", "", 8, 1, None, None],
+            ["HL000001", "", "", "A", "01/06/2026", "Ngày", "x", 8, 2, 10, 6],
+            ["", "va123", "COMPAL", "B", 46174, "Ngày", "", 8, "1,5", None, None],  # serial 46174 = 2026-06-01
+            ["", "XX9", "Compal", "C", "03/06/2026", "Ngày", "", 8, 0, None, None],  # không khớp
+        ]
+        api = client_for(self.admin, self.c)
+        res = api.post("/api/imports/attendance/", {"file": xlsx_upload("cong.xlsx", header, rows), "month": "2026-06"},
+                       format="multipart")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual((res.data["round_no"], res.data["matched_workers"], res.data["total_rows"]), (1, 2, 4))
+        self.assertEqual([u["employee_code"] for u in res.data["unmatched"]], ["XX9"])
+        a = AttendanceItem.objects.get(worker=self.w1)
+        self.assertEqual([r["date"] for r in a.rows], ["2026-06-01", "2026-06-02"])
+        self.assertEqual((a.rows[0]["is_holiday"], a.rows[1]["shift"]), (True, "night"))
+        self.assertEqual((a.summary["r100"], a.summary["r130"]), (10, 6))
+        b = AttendanceItem.objects.get(worker=self.w2)
+        self.assertEqual((b.rows[0]["date"], b.rows[0]["ot_hours"]), ("2026-06-01", 1.5))
+        batch = AttendanceBatch.objects.get(pk=res.data["batch"])
+        self.assertIsNotNone(batch.source_file)
+        # lần 2 → đợt 2
+        res = api.post("/api/imports/attendance/", {"file": xlsx_upload("cong.xlsx", header, rows[:1]), "month": "2026-06"},
+                       format="multipart")
+        self.assertEqual(res.data["round_no"], 2)
+
+    def test_salary_import_amounts(self):
+        from apps.payroll.models import SalaryItem
+
+        header = ["Mã nhân viên", "Nhà máy", "Lương cơ bản", "Số công HC", "Ngày vào làm", "HC_100%", "HC_130%", "HC_1.5",
+                  "PC_Đời sống", "KT_BHXH"]
+        rows = [["VA123", "Compal", "5.000.000", 26, "02/07/2026", 208, 12, 10, 300000, 525000]]
+        res = client_for(self.admin, self.c).post(
+            "/api/imports/salary/", {"file": xlsx_upload("luong.xlsx", header, rows), "month": "2026-07"}, format="multipart")
+        self.assertEqual(res.status_code, 201, res.data)
+        s = SalaryItem.objects.get(worker=self.w2)
+        self.assertEqual([(l["rate"], l["amount"]) for l in s.wage_lines],
+                         [("100%", 5_000_000), ("130%", 375_000), ("150%", 360_577)])  # khớp bản gốc
+        self.assertEqual(s.allowance_lines, [{"label": "Đời sống", "amount": 300000}])
+        self.assertEqual(s.totals["net"], 5_735_577 + 300_000 - 525_000)
+        self.assertEqual(s.personal["start_date"], "2026-07-02")
+
+    def test_permissions_and_errors(self):
+        header, rows = ["UID", "Ngày"], [["HL000001", "01/06/2026"]]
+        res = client_for(self.staff, self.c).post(
+            "/api/imports/attendance/", {"file": xlsx_upload("c.xlsx", header, rows), "month": "2026-06"}, format="multipart")
+        self.assertEqual(res.status_code, 403)
+        api = client_for(self.admin, self.c)
+        res = api.post("/api/imports/attendance/", {"file": xlsx_upload("c.xlsx", header, rows), "month": "6/2026"},
+                       format="multipart")
+        self.assertEqual(res.status_code, 400)
+        res = api.post("/api/imports/attendance/", {"file": SimpleUploadedFile("c.csv", b"a,b"), "month": "2026-06"},
+                       format="multipart")
+        self.assertEqual(res.status_code, 400)
+        res = api.get("/api/imports/salary/template/?month=2026-06")
+        self.assertEqual(res.status_code, 200)
+        self.assertTrue(res["Content-Disposition"].endswith('mau_check_luong_2026-06.xlsx"'))
+        self.assertEqual(api.get("/api/imports/nope/template/").status_code, 404)
