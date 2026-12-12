@@ -24,6 +24,7 @@ from apps.console.serializers import AccountSerializer
 from apps.modules.access import RESOURCE_APPS, AppEnabled
 from apps.payroll.models import Advance, SalaryHold
 from apps.trash.services import move_to_trash
+from apps.workforce import checks as workforce_checks
 from apps.workforce.models import EmploymentHistory, Worker
 from apps.workforce.scope import request_staff_scope
 
@@ -498,3 +499,19 @@ class QuickWorkerCreateView(APIView):
             raise
         return Response({"worker": worker.pk, "uid": worker.uid, "employment_history": history.pk,
                          "history_uid": history.uid, "cccd_version": version.pk if version else None}, status=201)
+
+class WorkforceChecksView(APIView):
+    """GET /api/dashboard/workforce/?month=current|previous — AJ-501: CCCD làm nhiều nhà máy, ảnh CCCD 7 ngày,
+    mã NV trùng 90 ngày (bản gốc OtherDashboard). Staff: trong phạm vi lịch sử đi làm xem được."""
+
+    permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
+    required_apps = RESOURCE_APPS["employment-histories"]
+
+    def get(self, request):
+        if request.role == Account.Role.WORKER:
+            raise PermissionDenied("Chỉ nhân viên / quản trị xem được.")
+        histories = EmploymentHistory.objects.filter(company=request.company)
+        if request.role == Account.Role.STAFF:
+            histories = histories.filter(id__in=request_staff_scope(request).histories)
+        offset = -1 if request.query_params.get("month") == "previous" else 0
+        return Response(workforce_checks.build(histories, timezone.localdate(), offset))

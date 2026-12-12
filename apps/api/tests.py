@@ -1477,3 +1477,40 @@ class QuickWorkerCreateTests(TmpMediaMixin, TestCase):
         res = client_for(User.objects.create_user("w", "x", company=self.c, role="worker"), self.c).post(
             "/api/workers/quick-create/", self.payload(), format="multipart")
         self.assertEqual(res.status_code, 403)
+
+
+class WorkforceChecksTests(TestCase):
+    """AJ-501: CCCD làm nhiều nhà máy, ảnh CCCD 7 ngày, mã NV trùng."""
+
+    def test_checks(self):
+        from apps.workforce import checks
+        from apps.workforce.models import CccdVersion
+
+        c = Company.objects.create(code="wc", name="WC")
+        f1, f2 = Factory.objects.create(company=c, name="F1"), Factory.objects.create(company=c, name="F2")
+        today = date(2026, 12, 12)
+        w1, w2 = Worker.objects.create(company=c, full_name="A"), Worker.objects.create(company=c, full_name="B")
+
+        def h(worker, factory, join, cccd="", code="", leave=None, **kw):
+            return EmploymentHistory.objects.create(company=c, worker=worker, factory=factory, join_date=join,
+                                                    leave_date=leave, status="left" if leave else "working",
+                                                    worker_name_snapshot=worker.full_name, worker_cccd_snapshot=cccd,
+                                                    employee_code=code, **kw)
+
+        h(w1, f1, date(2026, 11, 1), "001234567890", "NV1", leave=date(2026, 12, 3))
+        f_img = CompanyFile.objects.create(company=c, file="x.png", original_name="x.png")
+        v = CccdVersion.objects.create(company=c, worker=w1, cccd_number="001234567890", front_image=f_img,
+                                       back_image=f_img)
+        h(w1, f2, date(2026, 12, 10), "001234567890", "NV1", cccd_version=v)
+        h(w2, f1, date(2026, 12, 11), "009999999999", "NV2")
+        data = checks.build(EmploymentHistory.objects.filter(company=c), today)
+        self.assertEqual([(g["cccd"], g["factory_count"]) for g in data["cccd_duplicates"]], [("001234567890", 2)])
+        self.assertEqual([(g["employee_code"], g["count"]) for g in data["employee_code_duplicates"]], [("NV1", 2)])
+        days = {str(d["date"]): (d["completed"], d["total"]) for d in data["cccd_completion"]}
+        self.assertEqual((days["2026-12-10"], days["2026-12-11"], len(days)), ((1, 1), (0, 1), 7))
+        # tháng trước (11/2026): chỉ 1 nhà máy → không trùng
+        self.assertEqual(checks.build(EmploymentHistory.objects.filter(company=c), today, -1)["cccd_duplicates"], [])
+        admin = User.objects.create_user("ad", "x", company=c, role="admin")
+        self.assertEqual(client_for(admin, c).get("/api/dashboard/workforce/").status_code, 200)
+        worker = User.objects.create_user("w", "x", company=c, role="worker")
+        self.assertEqual(client_for(worker, c).get("/api/dashboard/workforce/").status_code, 403)

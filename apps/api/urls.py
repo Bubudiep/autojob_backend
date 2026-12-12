@@ -13,7 +13,15 @@ from apps.payroll.views import (
 )
 from apps.trash.views import DeletedRecordViewSet
 
-from .views import VIEWSETS, CompanySettingsView, DashboardStatsView, MemberViewSet, QuickWorkerCreateView, WorkerEraseView
+from .views import (
+    VIEWSETS,
+    CompanySettingsView,
+    DashboardStatsView,
+    MemberViewSet,
+    QuickWorkerCreateView,
+    WorkerEraseView,
+    WorkforceChecksView,
+)
 
 router = DefaultRouter()
 for key, viewset in VIEWSETS.items():
@@ -24,6 +32,7 @@ router.register("trash", DeletedRecordViewSet, basename="trash")
 urlpatterns = [
     path("settings/", CompanySettingsView.as_view(), name="company-settings"),
     path("dashboard/stats/", DashboardStatsView.as_view(), name="dashboard-stats"),
+    path("dashboard/workforce/", WorkforceChecksView.as_view(), name="dashboard-workforce"),
     path("hour-stats/", HourStatsView.as_view(), name="hour-stats"),
     path("salary-estimate/", SalaryEstimateView.as_view(), name="salary-estimate"),
     path("tools/last-working-day/", LastWorkingDayView.as_view(), name="last-working-day"),
