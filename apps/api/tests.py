@@ -1479,6 +1479,62 @@ class QuickWorkerCreateTests(TmpMediaMixin, TestCase):
         self.assertEqual(res.status_code, 403)
 
 
+class WorkerCccdImageTests(TmpMediaMixin, TestCase):
+    """AJ-203: thêm / đổi / gỡ ảnh CCCD theo số CCCD hiện tại của hồ sơ (ensureCccdVersion bản gốc)."""
+
+    def test_upload_replace_delete_and_new_number(self):
+        from apps.workforce.models import CccdVersion
+
+        c = Company.objects.create(code="ci", name="CI")
+        admin = User.objects.create_user("ad", "x", company=c, role="admin")
+        w = Worker.objects.create(company=c, full_name="A", cccd="001234567890")
+        api = client_for(admin, c)
+        url = f"/api/workers/{w.pk}/cccd-image/"
+
+        def img(name="a.jpg"):
+            return SimpleUploadedFile(name, b"jpg", "image/jpeg")
+
+        res = api.post(url, {"side": "front", "file": img()}, format="multipart")
+        self.assertEqual(res.status_code, 200, res.data)
+        v = CccdVersion.objects.get(worker=w)
+        self.assertTrue(v.is_current and v.front_image_id and not v.back_image_id)
+        first = v.front_image_id
+        with self.captureOnCommitCallbacks(execute=True):
+            api.post(url, {"side": "front", "file": img("b.jpg")}, format="multipart")
+        v.refresh_from_db()
+        self.assertNotEqual(v.front_image_id, first)
+        self.assertFalse(CompanyFile.objects.filter(pk=first).exists())  # ảnh cũ bị xoá hẳn
+        bad = api.post(url, {"side": "back", "file": SimpleUploadedFile("x.txt", b"t", "text/plain")},
+                       format="multipart")
+        self.assertEqual(bad.status_code, 400)
+
+        self.assertEqual(api.delete(f"{url}?side=front").status_code, 204)
+        v.refresh_from_db()
+        self.assertIsNone(v.front_image_id)
+
+        w.cccd = "009876543210"  # đổi số CCCD → phiên bản mới thành đang dùng
+        w.save()
+        api.post(url, {"side": "back", "file": img()}, format="multipart")
+        self.assertEqual(CccdVersion.objects.filter(worker=w).count(), 2)
+        self.assertEqual(list(CccdVersion.objects.filter(worker=w, is_current=True)
+                              .values_list("cccd_number", flat=True)), ["009876543210"])
+
+        w.cccd = ""
+        w.save()
+        self.assertEqual(api.post(url, {"side": "front", "file": img()}, format="multipart").status_code, 400)
+
+    def test_scope(self):
+        c = Company.objects.create(code="cj", name="CJ")
+        w = Worker.objects.create(company=c, full_name="A", cccd="001234567890")
+        staff = User.objects.create_user("st", "x", company=c, role="staff")
+        res = client_for(staff, c).post(f"/api/workers/{w.pk}/cccd-image/",
+                                        {"side": "front", "file": SimpleUploadedFile("a.jpg", b"j", "image/jpeg")},
+                                        format="multipart")
+        self.assertEqual(res.status_code, 404)  # ngoài phạm vi staff
+        wuser = User.objects.create_user("w", "x", company=c, role="worker")
+        self.assertEqual(client_for(wuser, c).delete(f"/api/workers/{w.pk}/cccd-image/?side=front").status_code, 403)
+
+
 class WorkforceChecksTests(TestCase):
     """AJ-501: CCCD làm nhiều nhà máy, ảnh CCCD 7 ngày, mã NV trùng."""
 

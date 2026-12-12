@@ -63,7 +63,7 @@ PROFILE_BLANK = {
 }
 
 
-def _delete_file(company_file) -> None:
+def delete_company_file(company_file) -> None:
     if company_file is None:
         return
     company_file.file.delete(save=False)
@@ -81,7 +81,7 @@ def erase_worker(request, worker) -> dict:
     CccdVersion.objects.filter(pk__in=[v.pk for v in versions]).delete()
     histories = worker.employment_histories.update(**HISTORY_BLANK)
     # ảnh xoá sau transaction: lỗi giữa chừng thì không mất file mà dữ liệu vẫn còn
-    transaction.on_commit(lambda: [_delete_file(f) for f in images])
+    transaction.on_commit(lambda: [delete_company_file(f) for f in images])
 
     for name, value in WORKER_BLANK.items():
         setattr(worker, name, value)
@@ -95,7 +95,7 @@ def erase_worker(request, worker) -> dict:
             for name, value in PROFILE_BLANK.items():
                 setattr(profile, name, value)
             profile.save()
-            transaction.on_commit(lambda: _delete_file(avatar))
+            transaction.on_commit(lambda: delete_company_file(avatar))
         user.full_name, user.email, user.phone, user.is_active = ERASED_NAME, "", "", False
         user.set_unusable_password()
         user.save()

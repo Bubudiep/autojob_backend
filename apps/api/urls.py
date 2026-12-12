@@ -20,6 +20,7 @@ from .views import (
     EmploymentExportView,
     MemberViewSet,
     QuickWorkerCreateView,
+    WorkerCccdImageView,
     WorkerEraseView,
     WorkforceChecksView,
 )
@@ -44,6 +45,7 @@ urlpatterns = [
     path("imports/<str:kind>/", PayrollImportView.as_view(), name="payroll-import"),
     path("imports/<str:kind>/template/", PayrollTemplateView.as_view(), name="payroll-import-template"),
     path("workers/quick-create/", QuickWorkerCreateView.as_view(), name="worker-quick-create"),
+    path("workers/<int:pk>/cccd-image/", WorkerCccdImageView.as_view(), name="worker-cccd-image"),
     path("workers/<int:pk>/erase-personal-data/", WorkerEraseView.as_view(), name="worker-erase"),
     *router.urls,
 ]

@@ -13,7 +13,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import User as Account
 from apps.approvals.models import ApprovalRequest
-from apps.audit.personal_data import ERASED_NAME, erase_worker, log_access
+from apps.audit.personal_data import ERASED_NAME, delete_company_file, erase_worker, log_access
 from apps.audit.recorder import record
 from apps.companies.models import CompanySettings
 from apps.companies.serializers import CompanyFileSerializer
@@ -25,7 +25,7 @@ from apps.modules.access import RESOURCE_APPS, AppEnabled
 from apps.payroll.models import Advance, SalaryHold
 from apps.trash.services import move_to_trash
 from apps.workforce import checks as workforce_checks
-from apps.workforce.models import EmploymentHistory, Worker
+from apps.workforce.models import CccdVersion, EmploymentHistory, Worker
 from apps.workforce.scope import request_staff_scope
 
 from .permissions import ResourcePermission, is_company_admin
@@ -426,6 +426,108 @@ def run_create(viewset_cls, request, data):
     return serializer
 
 
+def run_update(viewset_cls, request, instance, data):
+    """Sửa một phần bản ghi qua đúng viewset (quyền, luật ghi, nhật ký) như gọi PATCH riêng lẻ."""
+    view = viewset_cls(request=request, format_kwarg=None, action="partial_update", kwargs={"pk": instance.pk})
+    view.check_permissions(request)
+    view.check_object_permissions(request, instance)
+    serializer = view.get_serializer(instance, data=data, partial=True)
+    serializer.is_valid(raise_exception=True)
+    view.perform_update(serializer)
+    return serializer
+
+
+def save_cccd_upload(request, upload):
+    """Lưu ảnh CCCD thành CompanyFile (tính dung lượng gói). Ảnh CCCD đi theo app Lao động, không cần app Tài liệu."""
+    if not (getattr(upload, "content_type", "") or "").startswith("image/"):
+        raise ValidationError({"file": "Chỉ nhận file ảnh."})
+    view = CompanyFileViewSet(request=request, format_kwarg=None, action="create", kwargs={})
+    fs = CompanyFileSerializer(data={"file": upload, "category": "documents"}, context=view.get_serializer_context())
+    fs.is_valid(raise_exception=True)
+    view.perform_create(fs)
+    return fs.instance
+
+
+def _digits(value) -> str:
+    return "".join(ch for ch in value or "" if ch.isdigit())
+
+
+class WorkerCccdImageView(APIView):
+    """POST / DELETE /api/workers/<pk>/cccd-image/ — AJ-203, như CccdManager bản gốc.
+
+    Ảnh gắn vào phiên bản CCCD ứng với số CCCD hiện tại của hồ sơ; chưa có thì tạo phiên bản mới, đánh dấu
+    đang dùng và tắt cờ ở phiên bản cũ (ensureCccdVersion). POST multipart: side=front|back, file=ảnh — thay
+    ảnh cũ (file cũ bị xoá hẳn). DELETE ?side=front|back — gỡ ảnh. Staff chỉ trong phạm vi NLĐ của mình.
+    """
+
+    permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
+    required_apps = RESOURCE_APPS["workers"]
+    parser_classes = [MultiPartParser, FormParser]
+    SIDES = {"front": "front_image", "back": "back_image"}
+
+    def _target(self, request, pk, side):
+        if request.role not in ("owner", "admin", "staff"):
+            raise PermissionDenied("Chỉ nhân viên / quản trị quản lý ảnh CCCD.")
+        field = self.SIDES.get(side or "")
+        if field is None:
+            raise ValidationError({"side": "Chọn mặt trước (front) hoặc mặt sau (back)."})
+        workers = VIEWSETS["workers"](request=request, format_kwarg=None, action="retrieve", kwargs={})
+        worker = workers.get_queryset().filter(pk=pk).first()
+        if worker is None:
+            return None, field, None
+        number = _digits(worker.cccd)
+        if len(number) not in (9, 12):
+            raise ValidationError({"cccd": "Nhập số CCCD (9 hoặc 12 chữ số) cho hồ sơ trước khi thêm ảnh."})
+        return worker, field, number
+
+    def _version(self, request, worker, number, create):
+        versions = CccdVersion.objects.filter(company=request.company, worker=worker)
+        version = next((v for v in versions if _digits(v.cccd_number) == number), None)
+        if not create:
+            return version
+        if version is None:
+            version = run_create(VIEWSETS["cccd-versions"], request, {
+                "worker": worker.pk, "cccd_number": number, "is_current": True}).instance
+        elif not version.is_current:
+            version = run_update(VIEWSETS["cccd-versions"], request, version, {"is_current": True}).instance
+        versions.exclude(pk=version.pk).filter(is_current=True).update(is_current=False)
+        return version
+
+    def post(self, request, pk):
+        worker, field, number = self._target(request, pk, request.data.get("side"))
+        if worker is None:
+            return Response({"detail": "Không tìm thấy người lao động."}, status=404)
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise ValidationError({"file": "Chọn ảnh."})
+        saved = None
+        try:
+            with transaction.atomic():
+                version = self._version(request, worker, number, create=True)
+                old = getattr(version, field)
+                saved = save_cccd_upload(request, upload)
+                version = run_update(VIEWSETS["cccd-versions"], request, version, {field: saved.pk}).instance
+                transaction.on_commit(lambda: delete_company_file(old))
+        except Exception:
+            if saved is not None:
+                saved.file.delete(save=False)
+            raise
+        return Response(VIEWSETS["cccd-versions"].serializer_class(version, context={"request": request}).data)
+
+    def delete(self, request, pk):
+        worker, field, number = self._target(request, pk, request.query_params.get("side"))
+        if worker is None:
+            return Response({"detail": "Không tìm thấy người lao động."}, status=404)
+        with transaction.atomic():
+            version = self._version(request, worker, number, create=False)
+            if version is None or getattr(version, field) is None:
+                return Response(status=204)
+            old = getattr(version, field)
+            run_update(VIEWSETS["cccd-versions"], request, version, {field: None})
+            transaction.on_commit(lambda: delete_company_file(old))
+        return Response(status=204)
+
+
 class QuickWorkerCreateView(APIView):
     """POST /api/workers/quick-create/ (multipart) — AJ-208, như QuickWorkerAccountDialog bản gốc.
 
@@ -471,13 +573,7 @@ class QuickWorkerCreateView(APIView):
                 for side in ("front_image", "back_image"):
                     upload = request.FILES.get(side)
                     if upload is not None:
-                        # ảnh CCCD đi theo app Lao động, không cần bật app Tài liệu
-                        view = CompanyFileViewSet(request=request, format_kwarg=None, action="create", kwargs={})
-                        fs = CompanyFileSerializer(data={"file": upload, "category": "documents"},
-                                                   context=view.get_serializer_context())
-                        fs.is_valid(raise_exception=True)
-                        view.perform_create(fs)
-                        f = fs.instance
+                        f = save_cccd_upload(request, upload)
                         saved_files.append(f)
                         images[side] = f.pk
                 if images:
