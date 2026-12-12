@@ -12,6 +12,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.models import User as Account
 from apps.approvals.models import ApprovalRequest
+from apps.audit.personal_data import ERASED_NAME, erase_worker, log_access
 from apps.audit.recorder import record
 from apps.companies.models import CompanySettings
 from apps.companies.tenancy import HasCompanyAccess
@@ -69,6 +70,25 @@ class ResourceViewSet(viewsets.ModelViewSet):
                 value = value in TRUE_VALUES
             qs = qs.filter(**{name: value})
         return qs
+
+    def retrieve(self, request, *args, **kwargs):
+        response = super().retrieve(request, *args, **kwargs)
+        # AJ-604: ghi lại ai mở hồ sơ / CCCD của NLĐ
+        if self.resource.key == "workers":
+            log_access(request, self.get_object(), "worker")
+        elif self.resource.key == "cccd-versions":
+            version = self.get_object()
+            log_access(request, version.worker, "cccd_version", version.pk)
+        return response
+
+    def list(self, request, *args, **kwargs):
+        response = super().list(request, *args, **kwargs)
+        worker_id = request.query_params.get("worker")
+        if self.resource.key == "cccd-versions" and worker_id and str(worker_id).isdigit():
+            worker = Worker.objects.filter(company=request.company, pk=worker_id).first()
+            if worker is not None and response.data.get("count"):
+                log_access(request, worker, "cccd_version")
+        return response
 
     def _staff_filter(self, qs):
         """AJ-205: staff chỉ thấy bản ghi của mình (staff_own) / trong phạm vi (staff_worker ∈ staff_set)."""
@@ -368,3 +388,26 @@ class DashboardStatsView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+class WorkerEraseView(APIView):
+    """POST /api/workers/<id>/erase-personal-data/ — AJ-604: quản trị xoá dữ liệu cá nhân của NLĐ theo yêu cầu.
+
+    Body: confirm = họ tên hiện tại của NLĐ (gõ lại để tránh bấm nhầm), reason. Không khôi phục được.
+    """
+
+    permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
+    required_apps = RESOURCE_APPS["workers"]
+
+    def post(self, request, pk):
+        if not is_company_admin(request):
+            raise PermissionDenied("Chỉ quản trị mới xoá được dữ liệu cá nhân.")
+        worker = Worker.objects.filter(company=request.company, pk=pk).select_related("user").first()
+        if worker is None:
+            return Response({"detail": "Không tìm thấy người lao động."}, status=404)
+        if worker.full_name == ERASED_NAME:
+            raise ValidationError({"detail": "Dữ liệu cá nhân của người này đã được xoá."})
+        if (request.data.get("confirm") or "").strip() != worker.full_name.strip():
+            raise ValidationError({"confirm": "Gõ đúng họ tên người lao động để xác nhận."})
+        if not (request.data.get("reason") or "").strip():
+            raise ValidationError({"reason": "Ghi lý do (vd: NLĐ yêu cầu xoá dữ liệu ngày …)."})
+        return Response(erase_worker(request, worker))

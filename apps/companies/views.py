@@ -68,9 +68,22 @@ class CompanyFileViewSet(
             raise ValidationError({"file": "Công ty đã dùng hết dung lượng của gói dịch vụ."})
         serializer.save(company=company, uploaded_by=self.request.user)
 
+    @staticmethod
+    def _log_cccd_image(request, obj):
+        """AJ-604: ảnh CCCD là dữ liệu cá nhân → ghi ai đã xem."""
+        from apps.audit.personal_data import log_access
+        from apps.workforce.models import CccdVersion
+
+        version = (CccdVersion.objects.filter(company=request.company).filter(Q(front_image=obj) | Q(back_image=obj))
+                   .select_related("worker").first())
+        if version is not None:
+            log_access(request, version.worker, "cccd_image", version.pk)
+
     @action(detail=True, methods=["get"])
     def download(self, request, pk=None):
         obj = self.get_object()  # đã lọc theo công ty → không tải được file công ty khác
+        if request.role != User.Role.WORKER:
+            self._log_cccd_image(request, obj)
         try:
             fh = obj.file.open("rb")
         except FileNotFoundError as exc:

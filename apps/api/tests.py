@@ -1317,3 +1317,69 @@ class ToolsTests(TmpMediaMixin, TestCase):
         self.assertEqual(rows, [])
         rows = self.api.get("/api/workers/?recruited_by_me=1").data["results"]
         self.assertEqual([r["full_name"] for r in rows], ["Mine"])
+
+
+class PersonalDataTests(TmpMediaMixin, TestCase):
+    """AJ-604: nhật ký xem CCCD / hồ sơ, xoá dữ liệu cá nhân."""
+
+    def setUp(self):
+        from apps.audit.models import StaffActionLog
+
+        self.Log = StaffActionLog
+        self.c = Company.objects.create(code="pd", name="PD")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        self.api = client_for(self.admin, self.c)
+        self.wuser = User.objects.create_user("w1", "x", company=self.c, role="worker", full_name="Nguyễn A")
+        self.worker = Worker.objects.create(company=self.c, user=self.wuser, full_name="Nguyễn A", phone="0912345678",
+                                            cccd="001234567890", uid="PD000001")
+        f = Factory.objects.create(company=self.c, name="F")
+        EmploymentHistory.objects.create(company=self.c, worker=self.worker, factory=f, join_date=date(2026, 1, 1),
+                                         worker_name_snapshot="Nguyễn A", worker_cccd_snapshot="001234567890")
+
+    def views(self):
+        return self.Log.objects.filter(action="view_personal").count()
+
+    def test_access_log(self):
+        from apps.workforce.models import CccdVersion
+
+        self.api.get(f"/api/workers/{self.worker.pk}/")
+        self.api.get(f"/api/workers/{self.worker.pk}/")  # trong 10 phút → không ghi thêm
+        self.assertEqual(self.views(), 1)
+        fid = self.api.post("/api/files/", {"file": SimpleUploadedFile("mt.png", b"png", "image/png"),
+                                            "category": "documents"}, format="multipart").data["id"]
+        CccdVersion.objects.create(company=self.c, worker=self.worker, cccd_number="001234567890", front_image_id=fid)
+        self.api.get(f"/api/cccd-versions/?worker={self.worker.pk}")
+        self.api.get(f"/api/files/{fid}/download/")
+        self.assertEqual(self.views(), 3)
+        log = self.Log.objects.filter(note="Xem ảnh CCCD").get()
+        self.assertEqual((log.target_user_id, log.target_record), (self.wuser.pk, str(self.worker.pk)))
+        # NLĐ tự xem của mình: không ghi
+        client_for(self.wuser, self.c).get(f"/api/workers/{self.worker.pk}/")
+        self.assertEqual(self.views(), 3)
+
+    def test_erase(self):
+        from apps.workforce.models import CccdVersion
+
+        fid = self.api.post("/api/files/", {"file": SimpleUploadedFile("mt.png", b"png", "image/png"),
+                                            "category": "documents"}, format="multipart").data["id"]
+        path = CompanyFile.objects.get(pk=fid).file.path
+        CccdVersion.objects.create(company=self.c, worker=self.worker, cccd_number="001234567890", front_image_id=fid)
+        url = f"/api/workers/{self.worker.pk}/erase-personal-data/"
+        staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        self.assertEqual(client_for(staff, self.c).post(url, {"confirm": "Nguyễn A", "reason": "r"}).status_code, 403)
+        self.assertEqual(self.api.post(url, {"confirm": "sai", "reason": "r"}).status_code, 400)
+        self.assertEqual(self.api.post(url, {"confirm": "Nguyễn A"}).status_code, 400)
+        with self.captureOnCommitCallbacks(execute=True):
+            res = self.api.post(url, {"confirm": "Nguyễn A", "reason": "NLĐ yêu cầu"})
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data["cccd_versions"], res.data["images"], res.data["histories"]), (1, 1, 1))
+        self.worker.refresh_from_db()
+        self.wuser.refresh_from_db()
+        self.assertEqual((self.worker.cccd, self.worker.phone, self.worker.uid), ("", "", "PD000001"))
+        self.assertFalse(self.wuser.is_active)
+        self.assertFalse(CompanyFile.objects.filter(pk=fid).exists())
+        self.assertFalse(Path(path).exists())
+        h = self.worker.employment_histories.get()
+        self.assertEqual(h.worker_cccd_snapshot, "")
+        self.assertTrue(self.Log.objects.filter(action="erase_personal", note="NLĐ yêu cầu").exists())
+        self.assertEqual(self.api.post(url, {"confirm": self.worker.full_name, "reason": "r"}).status_code, 400)

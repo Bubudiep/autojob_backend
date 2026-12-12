@@ -22,6 +22,8 @@ class StaffActionLog(TenantModel):
         CHECK_PAYROLL = "check_payroll", "Xem lương"
         RESTORE = "restore", "Khôi phục"
         PURGE = "purge", "Xoá vĩnh viễn"
+        VIEW_PERSONAL = "view_personal", "Xem dữ liệu cá nhân"
+        ERASE_PERSONAL = "erase_personal", "Xoá dữ liệu cá nhân"
 
     actor = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name="+")
     actor_role_snapshot = models.CharField(max_length=20)
