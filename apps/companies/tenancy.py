@@ -12,6 +12,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import BasePermission, IsAuthenticated
 
 from apps.accounts.clients import COMPANY, access_grant, request_kind_ok
+from apps.accounts.forms import plan_expired_message
 from apps.accounts.models import User
 
 from .models import Company
@@ -48,6 +49,10 @@ class HasCompanyAccess(BasePermission):
 
         company, role = resolve_company_role(request.user, key, request.auth)
         if company is None:
+            return False
+        # Gói hết hạn: chặn tài khoản của công ty; quản trị nền tảng (chế độ quản trị) vẫn vào được để xử lý
+        if company.plan_expired and request.user.company_id == company.id:
+            self.message = plan_expired_message(company)
             return False
 
         allowed_roles = getattr(view, "company_roles", None)

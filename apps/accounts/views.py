@@ -242,6 +242,10 @@ class CompanyTokenLoginView(APIView):
             data={"company": company, "username": username, "password": request.data.get("password") or ""},
         )
         if not form.is_valid():
+            expired = [e for e in form.non_field_errors().as_data() if e.code == "plan_expired"]
+            if expired:  # đúng mật khẩu nhưng gói hết hạn → báo rõ, không tính là nhập sai
+                guard.succeeded()
+                raise PermissionDenied(expired[0].messages[0])
             guard.failed()
             raise ValidationError({"detail": "Sai mã công ty, tên đăng nhập hoặc mật khẩu."})
         guard.succeeded()

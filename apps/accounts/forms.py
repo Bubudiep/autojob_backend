@@ -6,6 +6,13 @@ from django.contrib.auth.forms import AuthenticationForm
 from django.contrib.auth.views import LoginView
 
 
+def plan_expired_message(company) -> str:
+    return (
+        f"Gói dịch vụ của công ty đã hết hạn ngày {company.plan_expires_at:%d/%m/%Y}. "
+        "Vui lòng liên hệ quản trị AutoJob để gia hạn."
+    )
+
+
 class CompanyAuthenticationForm(AuthenticationForm):
     """Đăng nhập app công ty (frontend/): bắt buộc mã công ty."""
 
@@ -20,6 +27,9 @@ class CompanyAuthenticationForm(AuthenticationForm):
             if self.user_cache is None or self.user_cache.company_id is None:
                 raise self.get_invalid_login_error()
             self.confirm_login_allowed(self.user_cache)
+            company = self.user_cache.company
+            if company.plan_expired:
+                raise forms.ValidationError(plan_expired_message(company), code="plan_expired")
         return self.cleaned_data
 
 

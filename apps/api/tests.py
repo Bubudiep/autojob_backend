@@ -343,6 +343,49 @@ class AppSeparationTests(TmpMediaMixin, TestCase):
         c.credentials(HTTP_AUTHORIZATION=f"Bearer {ex.data['access_token']}", HTTP_X_COMPANY_KEY=other.api_key)
         self.assertEqual(c.get("/api/workers/").status_code, 403)
 
+    def test_expired_plan_blocks_company_but_not_admin_mode(self):
+        """AJ-111: gói hết hạn → tài khoản công ty không đăng nhập / gọi API được; quản trị nền tảng vẫn vào được."""
+        from django.core.cache import cache
+
+        cache.clear()
+        today = timezone.localdate()
+        url = "/api/public/company-login/"
+        ok = {"company": "hl", "username": "nv01", "password": "nv-pass-123"}
+        api = self.bearer(self.member, self.front, self.company)  # token cấp trước khi hết hạn
+
+        # hết hạn hôm nay = vẫn dùng được hết ngày
+        Company.objects.filter(pk=self.company.pk).update(plan_expires_at=today)
+        self.assertEqual(APIClient().post(url, ok, format="json").status_code, 200)
+        self.assertEqual(api.get("/api/workers/").status_code, 200)
+
+        Company.objects.filter(pk=self.company.pk).update(plan_expires_at=today - timedelta(days=1))
+        res = APIClient().post(url, ok, format="json")
+        self.assertEqual(res.status_code, 403)
+        self.assertIn("hết hạn", res.data["detail"])
+        # sai mật khẩu vẫn chỉ nhận thông báo chung (không lộ tình trạng gói)
+        res = APIClient().post(url, {**ok, "password": "sai"}, format="json")
+        self.assertEqual((res.status_code, res.data["detail"]), (400, "Sai mã công ty, tên đăng nhập hoặc mật khẩu."))
+        # token cũ bị chặn ở API công ty, /api/me/ vẫn đọc được để app hiện thông báo
+        res = api.get("/api/workers/")
+        self.assertEqual(res.status_code, 403)
+        self.assertIn("hết hạn", res.data["detail"])
+        self.assertTrue(api.get("/api/me/").data["company"]["plan_expired"])
+        # trang đăng nhập OAuth cũng chặn
+        self.assertEqual(self.client.post("/accounts/login/", ok).status_code, 200)
+
+        # quản trị nền tảng vào chế độ quản trị vẫn làm việc được (để gia hạn / xử lý)
+        res = self.bearer(self.root, self.admin_app).post(f"/api/console/companies/{self.company.id}/enter/")
+        code = res.data["url"].split("#code=")[1]
+        ex = APIClient().post("/api/public/admin-access/", {"code": code}, format="json")
+        c = APIClient()
+        c.credentials(HTTP_AUTHORIZATION=f"Bearer {ex.data['access_token']}", HTTP_X_COMPANY_KEY=self.company.api_key)
+        self.assertEqual(c.get("/api/workers/").status_code, 200)
+
+        # gia hạn → dùng lại bình thường
+        Company.objects.filter(pk=self.company.pk).update(plan_expires_at=today + timedelta(days=30))
+        self.assertEqual(api.get("/api/workers/").status_code, 200)
+        cache.clear()
+
 
 class ServerFilledFieldTests(TmpMediaMixin, TestCase):
     def setUp(self):

@@ -2,6 +2,7 @@ from django.conf import settings
 from django.core.validators import RegexValidator
 from django.db import models
 from django.db.models import Sum
+from django.utils import timezone
 
 from apps.core.models import TimeStampedModel
 
@@ -83,6 +84,11 @@ class Company(TimeStampedModel):
     @property
     def files_dir(self):
         return company_root(self.code)
+
+    @property
+    def plan_expired(self) -> bool:
+        """Gói đã hết hạn (dùng hết ngày plan_expires_at). Không đặt ngày hết hạn = không bao giờ hết."""
+        return self.plan_expires_at is not None and self.plan_expires_at < timezone.localdate()
 
     # --- Hạn mức ---
     @property

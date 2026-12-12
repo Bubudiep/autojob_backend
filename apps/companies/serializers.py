@@ -38,9 +38,10 @@ class MyCompanySerializer(PublicCompanySerializer):
     """Công ty của user đang đăng nhập — có api_key để gửi header X-Company-Key."""
 
     plan_name = serializers.CharField(source="plan.name", default=None)
+    plan_expired = serializers.BooleanField(read_only=True)
 
     class Meta(PublicCompanySerializer.Meta):
-        fields = (*PublicCompanySerializer.Meta.fields, "api_key", "plan_name", "plan_expires_at")
+        fields = (*PublicCompanySerializer.Meta.fields, "api_key", "plan_name", "plan_expires_at", "plan_expired")
 
 
 class CompanyFileSerializer(serializers.ModelSerializer):
