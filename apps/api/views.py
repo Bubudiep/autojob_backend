@@ -1,5 +1,6 @@
 from django.contrib.auth import get_user_model
 from django.db.models import BooleanField, Count, Q
+from django.utils import timezone
 from rest_framework import serializers, status, viewsets
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.filters import OrderingFilter, SearchFilter
@@ -14,6 +15,7 @@ from apps.companies.models import CompanySettings
 from apps.companies.tenancy import HasCompanyAccess
 from apps.payroll.models import Advance, SalaryHold
 from apps.workforce.models import EmploymentHistory, Worker
+from apps.workforce.scope import request_staff_scope
 
 from apps.console.serializers import AccountSerializer
 from apps.modules.access import RESOURCE_APPS, AppEnabled
@@ -47,6 +49,8 @@ class ResourceViewSet(viewsets.ModelViewSet):
 
         if request.role == Account.Role.WORKER and not res.public:
             qs = qs.filter(**{res.worker_path: request.user})
+        elif request.role == Account.Role.STAFF:
+            qs = self._staff_filter(qs)
 
         for name in res.filters:
             value = request.query_params.get(name)
@@ -58,6 +62,67 @@ class ResourceViewSet(viewsets.ModelViewSet):
             qs = qs.filter(**{name: value})
         return qs
 
+    def _staff_filter(self, qs):
+        """AJ-205: staff chỉ thấy bản ghi của mình (staff_own) / trong phạm vi (staff_worker ∈ staff_set)."""
+        res, request = self.resource, self.request
+        if res.staff_own:
+            own = Q()
+            for name in res.staff_own:
+                own |= Q(**{name: request.user})
+            return qs.filter(own)
+        if res.staff_worker:
+            allowed = getattr(request_staff_scope(request), res.staff_set)
+            return qs.filter(**{f"{res.staff_worker}__in": allowed})
+        return qs
+
+    def _check_staff_write(self, serializer):
+        """AJ-205: luật ghi của staff, theo bản gốc (staff-permissions.ts + rule PocketBase)."""
+        res, request = self.resource, self.request
+        if request.role != Account.Role.STAFF:
+            return
+        data, instance = serializer.validated_data, serializer.instance
+        model = res.model
+
+        if model is EmploymentHistory:
+            # canReportJoin / canUseEmploymentFactory: nhà máy mình quản lý, hoặc công ty cho chọn mọi nhà máy
+            factory = data.get("factory")
+            if factory is None or (instance is not None and factory.id == instance.factory_id):
+                return
+            if factory.id in request_staff_scope(request).factories:
+                return
+            settings = CompanySettings.objects.filter(company=request.company).first()
+            if settings and settings.staff_employment_factory_scope == "all":
+                return
+            raise PermissionDenied("Bạn chỉ báo đi làm được ở nhà máy mình đang quản lý.")
+
+        if model is SalaryHold:
+            if instance is None:
+                # rule tạo: staff = mình, trạng thái "Đã nhận", lịch sử đi làm do mình tuyển
+                history = data.get("employment_history")
+                if history is None or history.recruiter_staff_id != request.user.pk:
+                    raise PermissionDenied("Chỉ tạo giữ lương cho người lao động do bạn tuyển.")
+                if data.get("status", SalaryHold.Status.RECEIVED) != SalaryHold.Status.RECEIVED:
+                    raise PermissionDenied("Phiếu giữ lương mới phải ở trạng thái Đã nhận.")
+                return
+            # rule sửa: staff chỉ huỷ phiếu của mình khi còn "Đã nhận"
+            if instance.status != SalaryHold.Status.RECEIVED or data.get("status") != SalaryHold.Status.CANCELLED:
+                raise PermissionDenied("Bạn chỉ huỷ được phiếu giữ lương đang ở trạng thái Đã nhận.")
+            return
+
+        if res.staff_worker and res.staff_worker != "id":
+            worker = data.get(res.staff_worker)
+            if worker is not None and worker.id not in getattr(request_staff_scope(request), res.staff_set):
+                raise PermissionDenied("Người lao động này không thuộc phạm vi của bạn (nhà máy bạn quản lý / người bạn tuyển).")
+
+    def perform_destroy(self, instance):
+        # advances-withdraw-rule: staff chỉ rút đơn mình gửi / mình chuyển lên khi admin chưa xử lý
+        if (
+            self.request.role == Account.Role.STAFF
+            and isinstance(instance, Advance)
+            and instance.status != Advance.Status.RECRUITER_APPROVED
+        ):
+            raise PermissionDenied("Chỉ rút được đơn ứng lương ở trạng thái Người tuyển đã duyệt (admin chưa xử lý).")
+        instance.delete()
     def _forced_fields(self) -> dict:
         """Giá trị server tự gán: công ty, người tạo, hồ sơ NLĐ của chính worker."""
         res, request = self.resource, self.request
@@ -73,6 +138,8 @@ class ResourceViewSet(viewsets.ModelViewSet):
                 if worker is None:
                     raise PermissionDenied("Tài khoản chưa có hồ sơ lao động trong công ty này.")
                 forced["worker"] = worker
+        if self.action != "create" and res.model is SalaryHold and request.role == Account.Role.STAFF:
+            forced["cancelled_at"] = timezone.now()
         if self.action == "create":
             for audit_field in res.creator_fields:
                 if audit_field in field_names and audit_field not in forced:
@@ -81,10 +148,12 @@ class ResourceViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         forced = self._forced_fields()
-        # Không ghi đè người tạo nếu client gửi hợp lệ (admin tạo hộ)
+        # Không ghi đè người tạo nếu client gửi hợp lệ (admin tạo hộ); staff không tạo hộ được field "của mình"
+        staff = self.request.role == Account.Role.STAFF
         for key in self.resource.creator_fields:
-            if serializer.validated_data.get(key) is not None:
+            if serializer.validated_data.get(key) is not None and not (staff and key in self.resource.staff_own):
                 forced.pop(key, None)
+        self._check_staff_write(serializer)
         missing = [
             f.name
             for f in self.resource.model._meta.fields
@@ -96,6 +165,7 @@ class ResourceViewSet(viewsets.ModelViewSet):
         serializer.save(company=self.request.company, **forced)
 
     def perform_update(self, serializer):
+        self._check_staff_write(serializer)
         forced = self._forced_fields()
         for key in self.resource.creator_fields:
             forced.pop(key, None)
@@ -232,25 +302,34 @@ class DashboardStatsView(APIView):
                 }
             )
 
-        workers = Worker.objects.filter(company=c).aggregate(
-            total=Count("id"), pending=Count("id", filter=Q(approval_status="pending"))
-        )
-        working_by_factory = list(
-            EmploymentHistory.objects.filter(company=c, status="working")
-            .values("factory__name")
-            .annotate(total=Count("id"))
-            .order_by("-total")
-        )
+        workers = Worker.objects.filter(company=c)
+        histories = EmploymentHistory.objects.filter(company=c, status="working")
+        advances = Advance.objects.filter(company=c, status__in=["pending", "recruiter_approved"])
+        holds = SalaryHold.objects.filter(company=c, status__in=["received", "approved"])
+        approvals = ApprovalRequest.objects.filter(company=c, status="pending")
+        extra = {}
+        if request.role == Account.Role.STAFF:
+            # AJ-205: số liệu trong phạm vi của staff (nhà máy quản lý + người mình tuyển)
+            scope = request_staff_scope(request)
+            workers = workers.filter(id__in=scope.workers)
+            histories = histories.filter(id__in=scope.histories)
+            advances = advances.filter(Q(recruiter=request.user) | Q(requested_by=request.user))
+            holds = holds.filter(staff=request.user)
+            approvals = approvals.filter(creator=request.user)
+            extra["managed_factories"] = len(scope.factories)
+        counts = workers.aggregate(total=Count("id"), pending=Count("id", filter=Q(approval_status="pending")))
+        working_by_factory = list(histories.values("factory__name").annotate(total=Count("id")).order_by("-total"))
         return Response(
             {
                 "role": request.role,
-                "workers_total": workers["total"],
-                "workers_pending": workers["pending"],
+                "workers_total": counts["total"],
+                "workers_pending": counts["pending"],
                 "working_total": sum(r["total"] for r in working_by_factory),
                 "working_by_factory": working_by_factory,
-                "advances_pending": Advance.objects.filter(company=c, status__in=["pending", "recruiter_approved"]).count(),
-                "salary_holds_open": SalaryHold.objects.filter(company=c, status__in=["received", "approved"]).count(),
-                "approvals_pending": ApprovalRequest.objects.filter(company=c, status="pending").count(),
+                "advances_pending": advances.count(),
+                "salary_holds_open": holds.count(),
+                "approvals_pending": approvals.count(),
+                **extra,
             },
             status=status.HTTP_200_OK,
         )

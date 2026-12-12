@@ -361,6 +361,7 @@ class PocketBaseImporter:
             "account_code_prefix": s(rec.get("account_code_prefix")),
             "allow_advance_after_leave": bool(rec.get("allow_advance_after_leave")),
             "advance_reporting_enabled": bool(rec.get("advance_reporting_enabled")),
+            "staff_employment_factory_scope": "all" if rec.get("staff_employment_factory_scope") == "all" else "assigned",
             "extra": {"companies": rec.get("companies")} if rec.get("companies") else None,
             "logo": self.file("app_settings", rec, s(rec.get("logo")), "branding"),
         }

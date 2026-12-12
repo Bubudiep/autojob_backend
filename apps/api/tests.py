@@ -551,3 +551,156 @@ class FileAccessTests(TmpMediaMixin, TestCase):
         self.assertEqual(client_for(self.staff, self.company).delete(f"/api/files/{self.admin_doc}/").status_code, 403)
         self.assertEqual(client_for(self.w1, self.company).delete(f"/api/files/{self.w1_own}/").status_code, 204)
         self.assertEqual(client_for(self.admin, self.company).delete(f"/api/files/{self.w2_own}/").status_code, 204)
+
+
+class StaffScopeTests(TmpMediaMixin, TestCase):
+    """AJ-205: staff chỉ thấy / ghi dữ liệu người lao động thuộc nhà máy mình quản lý hoặc người mình tuyển."""
+
+    def setUp(self):
+        from apps.workforce.models import FactoryManager
+
+        self.c = Company.objects.create(code="sc", name="SC")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        self.staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        self.other_staff = User.objects.create_user("st2", "x", company=self.c, role="staff")
+        self.f_mine = Factory.objects.create(company=self.c, name="NM của tôi")
+        self.f_other = Factory.objects.create(company=self.c, name="NM khác")
+        FactoryManager.objects.create(company=self.c, factory=self.f_mine, staff=self.staff)
+        today = timezone.localdate()
+        self.today = today
+
+        def worker(name, *histories):
+            w = Worker.objects.create(company=self.c, full_name=name)
+            for factory, join, leave, recruiter in histories:
+                EmploymentHistory.objects.create(
+                    company=self.c, worker=w, factory=factory, join_date=join, leave_date=leave,
+                    status="left" if leave else "working", recruiter_staff=recruiter,
+                )
+            return w
+
+        d = lambda n: today - timedelta(days=n)  # noqa: E731
+        # QLNM: đang làm ở nhà máy tôi quản lý
+        self.w_working = worker("Đang làm", (self.f_mine, d(30), None, None))
+        # QLNM: nghỉ 100 ngày trước (< 180) → còn thấy
+        self.w_left_recent = worker("Nghỉ gần", (self.f_mine, d(400), d(100), None))
+        # QLNM: nghỉ 200 ngày trước → hết phạm vi
+        self.w_left_old = worker("Nghỉ lâu", (self.f_mine, d(400), d(200), None))
+        # NVTD: tôi tuyển, đang ở nhà máy khác
+        self.w_recruited = worker("Tôi tuyển", (self.f_other, d(10), None, self.staff))
+        # Từng do tôi tuyển, sau đó 3 lần đi làm do người khác tuyển ở nhà máy tôi không quản lý.
+        # Bản gốc chỉ xét lịch sử staff tải được (của mình + nhà máy mình) → vẫn tính là NVTD.
+        self.w_old_recruit = worker(
+            "Tuyển xưa",
+            (self.f_other, d(500), d(400), self.staff),
+            (self.f_other, d(390), d(300), self.other_staff),
+            (self.f_other, d(290), d(200), self.other_staff),
+            (self.f_other, d(190), None, self.other_staff),
+        )
+        # Không liên quan
+        self.w_none = worker("Người khác", (self.f_other, d(30), None, self.other_staff))
+        # Chưa có lịch sử → chỉ admin thấy
+        self.w_new = worker("Mới")
+
+    def names(self, client, url):
+        return sorted(r.get("full_name") or r.get("worker_name_snapshot") or str(r["worker"])
+                      for r in client.get(url, {"page_size": 100}).data["results"])
+
+    def test_staff_sees_only_scope(self):
+        api = client_for(self.staff, self.c)
+        self.assertEqual(self.names(api, "/api/workers/"), sorted(["Đang làm", "Nghỉ gần", "Tôi tuyển", "Tuyển xưa"]))
+        self.assertEqual(client_for(self.admin, self.c).get("/api/workers/").data["count"], 7)
+        # lịch sử xem được: 3 gần nhất do mình tuyển, hoặc nhà máy mình quản lý còn làm / nghỉ ≤ 90 ngày
+        rows = api.get("/api/employment-histories/").data["results"]
+        self.assertEqual({r["worker"] for r in rows}, {self.w_working.id, self.w_recruited.id, self.w_old_recruit.id})
+        self.assertTrue(all(r["recruiter_staff"] in (None, self.staff.id) for r in rows))  # không lộ lịch sử người khác tuyển
+        # chi tiết ngoài phạm vi → 404
+        self.assertEqual(api.get(f"/api/workers/{self.w_none.id}/").status_code, 404)
+        self.assertEqual(api.get(f"/api/workers/{self.w_new.id}/").status_code, 404)
+
+    def test_expired_factory_assignment_not_counted(self):
+        from apps.workforce.models import FactoryManager
+
+        FactoryManager.objects.filter(staff=self.staff).update(active_to=self.today - timedelta(days=1))
+        api = client_for(self.staff, self.c)
+        self.assertEqual(self.names(api, "/api/workers/"), ["Tuyển xưa", "Tôi tuyển"])
+
+    def test_payroll_only_90_days(self):
+        from apps.payroll.models import AttendanceRecord
+
+        for w in (self.w_working, self.w_left_recent, self.w_recruited):
+            AttendanceRecord.objects.create(company=self.c, worker=w, date=self.today)
+        api = client_for(self.staff, self.c)
+        seen = {r["worker"] for r in api.get("/api/attendance-records/").data["results"]}
+        # "Nghỉ gần" (nghỉ 100 ngày) vẫn trong danh sách NLĐ nhưng quá 90 ngày → không xem chấm công / lương
+        self.assertEqual(seen, {self.w_working.id, self.w_recruited.id})
+
+    def test_staff_write_rules(self):
+        api = client_for(self.staff, self.c)
+        # ghi chấm công cho người ngoài phạm vi → 403
+        res = api.post("/api/attendance-records/", {"worker": self.w_none.id, "date": str(self.today)}, format="json")
+        self.assertEqual(res.status_code, 403)
+        res = api.post("/api/attendance-records/", {"worker": self.w_working.id, "date": str(self.today)}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        # báo đi làm: chỉ ở nhà máy mình quản lý (kể cả khi tự ghi mình là người tuyển)
+        body = {"worker": self.w_new.id, "factory": self.f_other.id, "join_date": str(self.today),
+                "recruiter_staff": self.staff.id}
+        self.assertEqual(api.post("/api/employment-histories/", body, format="json").status_code, 403)
+        res = api.post("/api/employment-histories/", {**body, "factory": self.f_mine.id}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertIn(self.w_new.id, {r["id"] for r in api.get("/api/workers/").data["results"]})
+        # staff không xoá hồ sơ / lịch sử
+        self.assertEqual(api.delete(f"/api/workers/{self.w_working.id}/").status_code, 403)
+        self.assertEqual(api.delete(f"/api/employment-histories/{res.data['id']}/").status_code, 403)
+
+    def test_factory_scope_all_setting(self):
+        from apps.companies.models import CompanySettings
+
+        CompanySettings.objects.create(company=self.c, staff_employment_factory_scope="all")
+        res = client_for(self.staff, self.c).post(
+            "/api/employment-histories/",
+            {"worker": self.w_new.id, "factory": self.f_other.id, "join_date": str(self.today)}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+
+    def test_advances_only_own_and_withdraw_rule(self):
+        Advance.objects.create(company=self.c, worker=self.w_working, amount=100_000, recruiter=self.other_staff)
+        mine = Advance.objects.create(company=self.c, worker=self.w_none, amount=200_000, recruiter=self.staff)
+        api = client_for(self.staff, self.c)
+        self.assertEqual([r["id"] for r in api.get("/api/advances/").data["results"]], [mine.id])
+        # tạm ứng staff tạo hộ: requested_by luôn là chính mình
+        res = api.post("/api/advances/", {"worker": self.w_working.id, "amount": 50_000,
+                                          "requested_by": self.other_staff.id}, format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        self.assertEqual(Advance.objects.get(pk=res.data["id"]).requested_by, self.staff)
+        # rút đơn: chỉ khi "Người tuyển đã duyệt"
+        self.assertEqual(api.delete(f"/api/advances/{mine.id}/").status_code, 403)
+        Advance.objects.filter(pk=mine.pk).update(status="recruiter_approved")
+        self.assertEqual(api.delete(f"/api/advances/{mine.id}/").status_code, 204)
+
+    def test_salary_hold_rules(self):
+        from apps.payroll.models import SalaryHold
+
+        api = client_for(self.staff, self.c)
+        def body(worker):
+            h = worker.employment_histories.order_by("-join_date").first()
+            return {"worker": worker.id, "employment_history": h.id, "factory": h.factory_id, "worker_name": worker.full_name,
+                    "company_name": "SC", "staff_bank_name": "VCB", "staff_bank_account_number": "1",
+                    "staff_bank_account_name": "ST", "amount": 500_000, "content": "giữ lương"}
+        # người không do mình tuyển → 403
+        self.assertEqual(api.post("/api/salary-holds/", body(self.w_working), format="json").status_code, 403)
+        self.assertEqual(api.post("/api/salary-holds/", {**body(self.w_recruited), "status": "approved"},
+                                  format="json").status_code, 403)
+        res = api.post("/api/salary-holds/", body(self.w_recruited), format="json")
+        self.assertEqual(res.status_code, 201, res.data)
+        hid = res.data["id"]
+        self.assertEqual(SalaryHold.objects.get(pk=hid).staff, self.staff)
+        # staff chỉ được huỷ khi còn "Đã nhận"; không tự duyệt, không xoá
+        self.assertEqual(api.patch(f"/api/salary-holds/{hid}/", {"status": "approved"}, format="json").status_code, 403)
+        self.assertEqual(api.delete(f"/api/salary-holds/{hid}/").status_code, 403)
+        res = api.patch(f"/api/salary-holds/{hid}/", {"status": "cancelled"}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertIsNotNone(SalaryHold.objects.get(pk=hid).cancelled_at)
+        self.assertEqual(api.patch(f"/api/salary-holds/{hid}/", {"status": "received"}, format="json").status_code, 403)
+
+    def test_dashboard_scoped(self):
+        data = client_for(self.staff, self.c).get("/api/dashboard/stats/").data
+        self.assertEqual((data["workers_total"], data["working_total"], data["managed_factories"]), (4, 2, 1))

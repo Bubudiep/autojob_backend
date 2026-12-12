@@ -185,6 +185,10 @@ class CompanySettings(TenantModel):
     account_code_prefix = models.CharField(max_length=20, blank=True)
     allow_advance_after_leave = models.BooleanField(default=False)
     advance_reporting_enabled = models.BooleanField(default=True)
+    staff_employment_factory_scope = models.CharField(
+        "Staff báo đi làm ở", max_length=20, default="assigned",
+        choices=[("assigned", "Nhà máy mình quản lý"), ("all", "Mọi nhà máy")],
+    )
     extra = models.JSONField(null=True, blank=True)
 
     class Meta:

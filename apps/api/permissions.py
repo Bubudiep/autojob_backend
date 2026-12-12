@@ -25,6 +25,6 @@ class ResourcePermission(BasePermission):
         if res.admin_write:
             return False
         if role == User.Role.STAFF:
-            return True
+            return not (res.staff_no_delete and request.method == "DELETE")
         # worker: chỉ được tạo mới ở resource cho phép
         return res.worker_writable and request.method == "POST"
