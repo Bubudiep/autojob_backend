@@ -2,7 +2,6 @@ import uuid
 from datetime import timedelta
 
 from django.conf import settings
-from django.core.cache import cache
 from django.contrib.auth import logout as _logout
 from django.contrib.auth.views import redirect_to_login
 from django.db import transaction
@@ -12,7 +11,7 @@ from oauth2_provider.models import AccessToken, Application, RefreshToken, set_t
 from oauth2_provider.settings import oauth2_settings
 from oauth2_provider.views import AuthorizationView
 from oauthlib.common import generate_token
-from rest_framework.exceptions import PermissionDenied, Throttled, ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
@@ -22,6 +21,7 @@ from apps.companies.serializers import MyCompanySerializer
 
 from .clients import PLATFORM, access_grant, client_kind, user_fits
 from .forms import CompanyAuthenticationForm, PlatformAuthenticationForm
+from .guard import LoginFailureGuard
 from .models import CompanyAccessGrant, User
 from .serializers import ChangePasswordSerializer, MeSerializer, MeUpdateSerializer
 
@@ -159,35 +159,6 @@ def issue_tokens(user, client_id: str) -> dict:
         refresh.save()
     User.objects.filter(pk=user.pk).update(last_login=timezone.now())
     return {"access_token": raw_access, "token_type": "Bearer", "expires_in": ttl, "refresh_token": raw_refresh, "scope": scope}
-
-
-class LoginFailureGuard:
-    """Khoá tạm 1 tài khoản sau nhiều lần nhập SAI liên tiếp, bất kể từ IP nào (chặn dò mật khẩu phân tán).
-
-    Chỉ đếm lần sai; đăng nhập đúng thì xoá bộ đếm. Bổ sung cho throttle theo IP (ScopedRateThrottle).
-    Cấu hình: LOGIN_MAX_FAILURES (mặc định 10) lần trong LOGIN_FAILURE_WINDOW giây (mặc định 900).
-    Lưu trong Django cache — production nhiều process cần cache dùng chung (Redis).
-    """
-
-    def __init__(self, kind: str, company: str, username: str):
-        self.key = f"login-fail:{kind}:{company.strip().lower()}:{username.strip().lower()}"
-        self.limit = getattr(settings, "LOGIN_MAX_FAILURES", 10)
-        self.window = getattr(settings, "LOGIN_FAILURE_WINDOW", 900)
-
-    def check(self):
-        if cache.get(self.key, 0) >= self.limit:
-            raise Throttled(detail="Tài khoản tạm khoá do nhập sai nhiều lần. Vui lòng thử lại sau ít phút.")
-
-    def failed(self):
-        if cache.add(self.key, 1, self.window):
-            return
-        try:
-            cache.incr(self.key)
-        except ValueError:  # vừa hết hạn giữa chừng
-            cache.set(self.key, 1, self.window)
-
-    def succeeded(self):
-        cache.delete(self.key)
 
 
 class PlatformTokenLoginView(APIView):

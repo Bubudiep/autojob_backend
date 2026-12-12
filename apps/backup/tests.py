@@ -73,7 +73,7 @@ class BackupRestoreTests(TestCase):
         self.assertNotIn("NLĐ 1".encode(), blob)  # đã mã hoá, không đọc được nội dung
 
         # xoá nhầm: nhà máy, NLĐ, file (cả bản ghi lẫn file trên đĩa)
-        factory_id, worker_id, file_id = self.factory.pk, self.worker.pk, self.file.pk
+        factory_id, worker_id = self.factory.pk, self.worker.pk
         file_path = Path(self.file.file.path)
         self.worker.delete()
         self.factory.delete()

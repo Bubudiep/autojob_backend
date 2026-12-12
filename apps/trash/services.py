@@ -8,12 +8,12 @@ dây chuyền (CASCADE) và những khoá ngoại sẽ bị đặt NULL (SET_NUL
 
 import json
 
+from django.apps import apps as django_apps
 from django.core import serializers
 from django.core.files.storage import default_storage
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, router, transaction
 from django.db.models.deletion import Collector, ProtectedError, RestrictedError
-from django.apps import apps as django_apps
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -71,7 +71,7 @@ def move_to_trash(request, collection: str, instance) -> DeletedRecord:
 
     # Thứ tự tạo lại = ngược thứ tự xoá (cha trước con); bản ghi "fast delete" luôn là lá → để cuối.
     creation: list = []
-    for model, objs in reversed(list(collector.data.items())):
+    for objs in reversed(list(collector.data.values())):
         creation.extend(objs)
     for qs in collector.fast_deletes:
         creation.extend(_instances(qs))

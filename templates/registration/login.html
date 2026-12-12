@@ -24,7 +24,7 @@
       {% csrf_token %}
       <h1>Chào mừng trở lại</h1>
       <p class="sub">Đăng nhập để tiếp tục công việc của bạn.</p>
-      {% if form.errors %}<p class="error">Sai mã công ty, tên đăng nhập hoặc mật khẩu.</p>{% endif %}
+      {% if form.errors %}<p class="error">{% if form.non_field_errors %}{{ form.non_field_errors.0 }}{% else %}Sai mã công ty, tên đăng nhập hoặc mật khẩu.{% endif %}</p>{% endif %}
       <label for="id_company">Mã công ty</label>
       <input id="id_company" name="company" value="{{ form.company.value|default_if_none:'' }}" autocomplete="organization" required />
       <label for="id_username">Tên đăng nhập</label>

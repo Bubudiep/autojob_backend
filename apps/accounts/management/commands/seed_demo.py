@@ -140,7 +140,7 @@ class Command(BaseCommand):
             Worker.objects.filter(pk=w.pk).update(user=u)
 
         # Chấm công 14 ngày gần nhất cho người đang làm (+ w04 trước khi nghỉ)
-        for key, (_, factory, join, leave, _) in zip(workers, plans):
+        for key, (_, factory, join, leave, _) in zip(workers, plans, strict=False):
             if factory is None:
                 continue
             for back in range(14):

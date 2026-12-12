@@ -56,6 +56,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "config.security.SecurityHeadersMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "apps.accounts.session.SplitSessionMiddleware",  # app công ty / app quản trị: cookie phiên riêng
     "django.middleware.common.CommonMiddleware",

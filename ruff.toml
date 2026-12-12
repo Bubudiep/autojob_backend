@@ -1,0 +1,19 @@
+# Lint backend: .venv\Scripts\python.exe -m ruff check .
+line-length = 130
+target-version = "py312"
+extend-exclude = ["**/migrations/*.py"]
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "DJ"]
+ignore = [
+    "E501",   # dòng dài: để formatter lo, nhiều chuỗi tiếng Việt dài
+    "B904",   # raise ... from trong except: không bắt buộc
+    "DJ001",  # CharField null: dữ liệu import cũ
+    "UP040",
+]
+
+[lint.isort]
+known-first-party = ["apps", "config"]
+
+[lint.per-file-ignores]
+"**/tests.py" = ["E741"]

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from .views import AdminAccessExchangeView, ChangePasswordView, MeView, CompanyTokenLoginView, PlatformTokenLoginView
+from .views import AdminAccessExchangeView, ChangePasswordView, CompanyTokenLoginView, MeView, PlatformTokenLoginView
 
 urlpatterns = [
     path("me/", MeView.as_view(), name="me"),

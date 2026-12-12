@@ -1110,3 +1110,64 @@ class UidTests(TmpMediaMixin, TestCase):
         h3 = api.post("/api/employment-histories/", {**body, "worker": r3.data["id"], "join_date": "2026-09-01"}, format="json")
         self.assertEqual([h.status_code for h in (h1, h2, h3)], [201] * 3, (h1.data, h2.data, h3.data))
         self.assertEqual([h["uid"] for h in (h1.data, h2.data, h3.data)], ["HL26080001", "HL26080002", "HL26090001"])
+
+
+class PermissionMatrixTests(TmpMediaMixin, TestCase):
+    """AJ-603: rà quyền của MỌI resource theo khai báo trong resources.py."""
+
+    def setUp(self):
+        self.c = Company.objects.create(code="pm", name="PM")
+        self.other = Company.objects.create(code="po", name="PO")
+        self.admin = User.objects.create_user("ad", "x", company=self.c, role="admin")
+        self.staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        self.worker = User.objects.create_user("wk", "x", company=self.c, role="worker")
+        self.outsider = User.objects.create_user("oa", "x", company=self.other, role="admin")
+
+    def test_every_resource(self):
+        from apps.api.resources import RESOURCES
+
+        anon = APIClient()
+        for res in RESOURCES:
+            url = f"/api/{res.key}/"
+            with self.subTest(res.key):
+                self.assertEqual(anon.get(url).status_code, 401)
+                # admin công ty khác mang key của công ty này → bị chặn
+                self.assertEqual(client_for(self.outsider, self.c).get(url).status_code, 403)
+                worker_get = client_for(self.worker, self.c).get(url).status_code
+                if res.admin_only or not (res.public or res.worker_path):
+                    self.assertEqual(worker_get, 403)
+                staff = client_for(self.staff, self.c)
+                if res.admin_only:
+                    self.assertEqual(staff.get(url).status_code, 403)
+                if res.admin_only or res.admin_write:
+                    self.assertEqual(staff.post(url, {}, format="json").status_code, 403)
+                if not res.worker_writable:
+                    self.assertEqual(client_for(self.worker, self.c).post(url, {}, format="json").status_code, 403)
+        for url in ("/api/trash/", "/api/members/", "/api/imports/attendance/template/"):
+            with self.subTest(url):
+                self.assertEqual(client_for(self.worker, self.c).get(url).status_code, 403)
+
+    def test_security_headers_and_lockout(self):
+        res = client_for(self.admin, self.c).get("/api/workers/")
+        self.assertIn("default-src 'none'", res["Content-Security-Policy"])
+        self.assertIn("camera=()", res["Permissions-Policy"])
+        self.assertEqual(res["X-Content-Type-Options"], "nosniff")
+        # trang đăng nhập session cũng khoá sau N lần sai
+        from django.core.cache import cache
+
+        cache.clear()
+        with self.settings(LOGIN_MAX_FAILURES=3):
+            for _ in range(3):
+                self.client.post("/accounts/login/", {"company": "pm", "username": "ad", "password": "sai"})
+            res = self.client.post("/accounts/login/", {"company": "pm", "username": "ad", "password": "x"})
+            self.assertContains(res, "tạm khoá")
+        cache.clear()
+
+    def test_uploaded_html_never_inline(self):
+        api = client_for(self.admin, self.c)
+        fid = api.post("/api/files/", {"file": SimpleUploadedFile("x.html", b"<script>alert(1)</script>", "text/html")},
+                       format="multipart").data["id"]
+        res = api.get(f"/api/files/{fid}/download/?inline=1")
+        self.assertTrue(res["Content-Disposition"].startswith("attachment"))
+        pid = api.post("/api/files/", {"file": SimpleUploadedFile("a.png", b"png", "image/png")}, format="multipart").data["id"]
+        self.assertTrue(api.get(f"/api/files/{pid}/download/?inline=1")["Content-Disposition"].startswith("inline"))

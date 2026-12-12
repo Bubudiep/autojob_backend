@@ -1,3 +1,5 @@
+import mimetypes
+
 from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, Http404
@@ -15,6 +17,8 @@ from apps.modules.access import RESOURCE_APPS, AppEnabled
 from .models import Company, CompanyFile
 from .serializers import CompanyFileSerializer, PublicCompanySerializer
 from .tenancy import ADMIN_ROLES, CompanyScopedViewSetMixin, HasCompanyAccess
+
+SAFE_INLINE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "text/plain"}
 
 
 class CompanyFileViewSet(
@@ -71,8 +75,13 @@ class CompanyFileViewSet(
             fh = obj.file.open("rb")
         except FileNotFoundError as exc:
             raise Http404("File không còn trên ổ đĩa.") from exc
-        inline = request.query_params.get("inline") in ("1", "true")
-        return FileResponse(fh, as_attachment=not inline, filename=obj.original_name)
+        # Chỉ hiển thị trực tiếp ảnh / PDF / text; loại khác (html, svg, js...) luôn tải về để không chạy được
+        # trong origin của API (chống XSS qua file người dùng tải lên).
+        ctype = (mimetypes.guess_type(obj.original_name)[0] or "").lower()
+        inline = request.query_params.get("inline") in ("1", "true") and ctype in SAFE_INLINE_TYPES
+        res = FileResponse(fh, as_attachment=not inline, filename=obj.original_name)
+        res["X-Content-Type-Options"] = "nosniff"
+        return res
 
 
 # --- Công khai (trang đăng nhập cần biết tên / logo công ty) -------------------

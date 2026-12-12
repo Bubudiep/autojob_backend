@@ -10,19 +10,18 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.accounts.models import User as Account
 from apps.approvals.models import ApprovalRequest
 from apps.audit.recorder import record
-from apps.trash.services import move_to_trash
-from apps.accounts.models import User as Account
 from apps.companies.models import CompanySettings
-from apps.companies.uid import allocate as allocate_uid
 from apps.companies.tenancy import HasCompanyAccess
-from apps.payroll.models import Advance, SalaryHold
-from apps.workforce.models import EmploymentHistory, Worker
-from apps.workforce.scope import request_staff_scope
-
+from apps.companies.uid import allocate as allocate_uid
 from apps.console.serializers import AccountSerializer
 from apps.modules.access import RESOURCE_APPS, AppEnabled
+from apps.payroll.models import Advance, SalaryHold
+from apps.trash.services import move_to_trash
+from apps.workforce.models import EmploymentHistory, Worker
+from apps.workforce.scope import request_staff_scope
 
 from .permissions import ResourcePermission, is_company_admin
 from .resources import RESOURCES, Resource

@@ -171,7 +171,7 @@ def read_rows(upload) -> list[dict]:
         for values in it:
             if values is None or all(v in (None, "") for v in values):
                 continue
-            rows.append({k: v for k, v in zip(keys, values) if k})
+            rows.append({k: v for k, v in zip(keys, values, strict=False) if k})
             if len(rows) > MAX_ROWS:
                 raise ValidationError({"file": f"File quá lớn (tối đa {MAX_ROWS:,} dòng)."})
         return rows

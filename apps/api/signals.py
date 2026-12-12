@@ -14,10 +14,9 @@ from django.db.models.signals import m2m_changed, post_delete, post_save
 
 from apps.accounts.models import Profile, User
 from apps.companies.models import Company, CompanyFile, CompanySettings
+from apps.modules.access import RESOURCE_APPS
 from apps.realtime.utils import is_muted, notify_company
 from apps.trash.models import DeletedRecord
-
-from apps.modules.access import RESOURCE_APPS
 
 from .resources import RESOURCES
 

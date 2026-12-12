@@ -20,7 +20,6 @@ from apps.accounts.models import CompanyAccessGrant, User
 from apps.api.views import Pagination
 from apps.companies.models import Company, CompanyFile, Plan
 from apps.companies.storage import company_root, disk_usage, generate_company_key
-
 from apps.modules.views import CompanyAppsMixin
 
 from .permissions import IsPlatformAdmin
