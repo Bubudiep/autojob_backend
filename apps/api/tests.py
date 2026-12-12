@@ -1550,3 +1550,28 @@ class EmploymentExportTests(TmpMediaMixin, TestCase):
         res = client_for(admin, c).post("/api/exports/employment/", {**body, "status": "left"}, format="json")
         self.assertEqual(res.status_code, 404)
         self.assertEqual(client_for(admin, c).post("/api/exports/employment/", {}, format="json").status_code, 400)
+
+
+class AvatarTests(TmpMediaMixin, TestCase):
+    """AJ-105: ảnh đại diện qua /api/me/avatar/, không gán được file bất kỳ qua PATCH /api/me/."""
+
+    def test_avatar(self):
+        c = Company.objects.create(code="av", name="AV")
+        other = Company.objects.create(code="ot", name="OT")
+        foreign = CompanyFile.objects.create(company=other, file="x.png", original_name="x.png")
+        u = User.objects.create_user("w", "x", company=c, role="worker")
+        api = client_for(u, c)
+        api.patch("/api/me/", {"profile": {"avatar": foreign.pk, "hometown": "HN"}}, format="json")
+        u.profile.refresh_from_db()
+        self.assertEqual((u.profile.avatar_id, u.profile.hometown), (None, "HN"))
+        self.assertEqual(api.post("/api/me/avatar/", {"file": SimpleUploadedFile("a.html", b"<x>")},
+                                  format="multipart").status_code, 400)
+        res = api.post("/api/me/avatar/", {"file": SimpleUploadedFile("a.png", b"png1", "image/png")}, format="multipart")
+        self.assertEqual(res.status_code, 200, res.data)
+        first = res.data["profile"]["avatar"]
+        self.assertEqual(b"".join(api.get("/api/me/avatar/").streaming_content), b"png1")
+        res = api.post("/api/me/avatar/", {"file": SimpleUploadedFile("b.png", b"png2", "image/png")}, format="multipart")
+        self.assertFalse(CompanyFile.objects.filter(pk=first).exists())  # ảnh cũ đã xoá
+        self.assertEqual(api.delete("/api/me/avatar/").status_code, 204)
+        self.assertEqual(api.get("/api/me/avatar/").status_code, 404)
+        self.assertEqual(CompanyFile.objects.filter(company=c).count(), 0)

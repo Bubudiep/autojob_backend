@@ -221,3 +221,72 @@ class CompanyTokenLoginView(APIView):
             raise ValidationError({"detail": "Sai mã công ty, tên đăng nhập hoặc mật khẩu."})
         guard.succeeded()
         return Response(issue_tokens(form.get_user(), settings.FRONTEND_OAUTH_CLIENT_ID))
+
+class MeAvatarView(APIView):
+    """/api/me/avatar/ — AJ-105: GET ảnh đại diện của mình, POST (multipart `file`, ảnh ≤ 5 MB) đổi ảnh, DELETE gỡ ảnh.
+    Lưu ở files/<code>/avatars/, không phụ thuộc app Tài liệu."""
+
+    MAX_SIZE = 5 * 1024 * 1024
+    TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+
+    def _profile(self, request):
+        from .models import Profile
+
+        _forbid_admin_mode(request)
+        if not request.user.company_id:
+            raise PermissionDenied("Tài khoản quản trị nền tảng không có ảnh đại diện ở đây.")
+        return Profile.objects.get_or_create(user=request.user)[0]
+
+    def get(self, request):
+        from django.http import FileResponse, Http404
+
+        profile = self._profile(request)
+        if profile.avatar is None:
+            raise Http404("Chưa có ảnh đại diện.")
+        try:
+            fh = profile.avatar.file.open("rb")
+        except FileNotFoundError as exc:
+            raise Http404("File không còn trên ổ đĩa.") from exc
+        res = FileResponse(fh, content_type=profile.avatar.content_type or "image/jpeg")
+        res["X-Content-Type-Options"] = "nosniff"
+        res["Cache-Control"] = "private, max-age=300"
+        return res
+
+    def post(self, request):
+        import mimetypes
+
+        from apps.companies.models import CompanyFile
+
+        profile = self._profile(request)
+        upload = request.FILES.get("file")
+        if upload is None:
+            raise ValidationError({"file": "Chưa chọn ảnh."})
+        ctype = (mimetypes.guess_type(upload.name)[0] or "").lower()
+        if ctype not in self.TYPES:
+            raise ValidationError({"file": "Chỉ nhận ảnh PNG, JPG, WEBP, GIF."})
+        if upload.size > self.MAX_SIZE:
+            raise ValidationError({"file": "Ảnh tối đa 5 MB."})
+        company = request.user.company
+        if company.max_storage_bytes is not None and company.storage_used_bytes() + upload.size > company.max_storage_bytes:
+            raise ValidationError({"file": "Công ty đã dùng hết dung lượng của gói dịch vụ."})
+        old = profile.avatar
+        with transaction.atomic():
+            profile.avatar = CompanyFile.objects.create(
+                company=company, category="avatars", file=upload, original_name=upload.name[:255], size=upload.size,
+                content_type=ctype, uploaded_by=request.user,
+            )
+            profile.save(update_fields=["avatar"])
+        if old is not None:
+            old.file.delete(save=False)
+            old.delete()
+        return MeView().get(request)
+
+    def delete(self, request):
+        profile = self._profile(request)
+        old = profile.avatar
+        if old is not None:
+            profile.avatar = None
+            profile.save(update_fields=["avatar"])
+            old.file.delete(save=False)
+            old.delete()
+        return Response(status=204)

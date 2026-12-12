@@ -8,6 +8,9 @@ from .models import Profile, User
 
 
 class ProfileSerializer(serializers.ModelSerializer):
+    # Ảnh đại diện chỉ đổi qua /api/me/avatar/ (không cho gán id file bất kỳ, kể cả file công ty khác)
+    avatar = serializers.PrimaryKeyRelatedField(read_only=True)
+
     class Meta:
         model = Profile
         exclude = ("id", "user", "created_at", "updated_at")
