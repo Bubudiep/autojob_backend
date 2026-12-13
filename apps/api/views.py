@@ -355,6 +355,8 @@ class DashboardStatsView(APIView):
                     "role": "worker",
                     "worker_id": worker.id if worker else None,
                     "current_factory": current.factory.name if current else None,
+                    # hồ sơ lao động (công ty nhập) đã có STK → trang chủ không nhắc NLĐ cài ngân hàng
+                    "worker_bank_set": bool(worker and worker.bank_account_number.strip() and worker.bank_name.strip()),
                     "advances_pending": Advance.objects.filter(company=c, worker=worker, status="pending").count()
                     if worker
                     else 0,
