@@ -31,8 +31,9 @@ PERMS = [IsPlatformAdmin, IsOpsAdmin]
 
 
 def client_ip(request):
-    forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "")
-    return (forwarded.split(",")[0].strip() or request.META.get("REMOTE_ADDR")) or None
+    # X-Forwarded-For do người gửi tự đặt được → không tin. Trên server, daphne chạy --proxy-headers
+    # đọc X-Real-IP (nginx gán từ CF-Connecting-IP) nên REMOTE_ADDR đã là IP thật.
+    return request.META.get("REMOTE_ADDR") or None
 
 
 class OpsActionSerializer(serializers.ModelSerializer):
