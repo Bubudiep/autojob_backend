@@ -652,9 +652,11 @@ class StaffScopeTests(TmpMediaMixin, TestCase):
         api = client_for(self.staff, self.c)
         CompanySettings.objects.update_or_create(company=self.c, defaults={"staff_see_managed_factories": False})
         self.assertEqual(self.names(api, "/api/workers/"), ["Tuyển xưa", "Tôi tuyển"])
-        CompanySettings.objects.filter(company=self.c).update(staff_see_managed_factories=True, staff_see_recruited=False)
+        # lưu qua save() như màn Cài đặt → signal làm mới cache phạm vi staff ngay
+        CompanySettings.objects.update_or_create(
+            company=self.c, defaults={"staff_see_managed_factories": True, "staff_see_recruited": False})
         self.assertEqual(self.names(api, "/api/workers/"), sorted(["Đang làm", "Nghỉ gần"]))
-        CompanySettings.objects.filter(company=self.c).update(staff_see_managed_factories=False)
+        CompanySettings.objects.update_or_create(company=self.c, defaults={"staff_see_managed_factories": False})
         self.assertEqual(self.names(api, "/api/workers/"), [])
 
     def test_expired_factory_assignment_not_counted(self):
@@ -1734,3 +1736,29 @@ class AvatarTests(TmpMediaMixin, TestCase):
         self.assertEqual(api.delete("/api/me/avatar/").status_code, 204)
         self.assertEqual(api.get("/api/me/avatar/").status_code, 404)
         self.assertEqual(CompanyFile.objects.filter(company=c).count(), 0)
+
+
+class ThrottleTests(TestCase):
+    """Chống spam: giới hạn request / thao tác ghi theo tài khoản, trả 429 tiếng Việt."""
+
+    def setUp(self):
+        from django.core.cache import cache
+
+        cache.clear()
+
+    def test_write_and_user_throttle(self):
+        from unittest import mock
+
+        from apps.core.throttles import UserThrottle, WriteThrottle
+
+        c = Company.objects.create(code="thr", name="Thr")
+        admin = client_for(User.objects.create_user("ad", "x", company=c, role="admin"), c)
+        with mock.patch.object(WriteThrottle, "THROTTLE_RATES", {"write": "2/min"}):
+            codes = [admin.post("/api/factories/", {"name": f"F{i}"}, format="json").status_code for i in range(3)]
+            self.assertEqual(codes, [201, 201, 429])
+            self.assertEqual(admin.get("/api/factories/").status_code, 200)  # đọc không bị giới hạn ghi
+            res = admin.post("/api/factories/", {"name": "F9"}, format="json")
+            self.assertIn("thao tác quá nhanh", res.data["detail"])
+        with mock.patch.object(UserThrottle, "THROTTLE_RATES", {"user": "3/min"}):
+            codes = [admin.get("/api/factories/").status_code for _ in range(5)]
+            self.assertEqual(codes[-1], 429)

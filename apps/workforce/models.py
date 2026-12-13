@@ -9,6 +9,7 @@ from django.db import models
 
 from apps.companies.models import CompanyFile, TenantModel
 from apps.core.fields import ACTIVE_STATUS, hours, money
+from apps.core.indexes import trigram
 
 User = settings.AUTH_USER_MODEL
 
@@ -59,7 +60,14 @@ class Worker(TenantModel):
 
     class Meta(TenantModel.Meta):
         ordering = ("full_name",)
-        indexes = [models.Index(fields=("company", "full_name"))]
+        indexes = [
+            models.Index(fields=("company", "full_name")),
+            trigram("worker_trgm_name", "full_name"),
+            trigram("worker_trgm_uid", "uid"),
+            trigram("worker_trgm_code", "employee_code"),
+            trigram("worker_trgm_phone", "phone"),
+            trigram("worker_trgm_cccd", "cccd"),
+        ]
         verbose_name = "Người lao động"
         verbose_name_plural = "Người lao động"
 
@@ -178,6 +186,12 @@ class EmploymentHistory(TenantModel):
         indexes = [
             models.Index(fields=("company", "factory", "employee_code", "-join_date"), name="emphist_lookup_join"),
             models.Index(fields=("worker", "-join_date"), name="emphist_worker_latest"),
+            models.Index(fields=("company", "-join_date", "-created_at"), name="emphist_company_join"),
+            models.Index(fields=("company", "status", "-join_date"), name="emphist_company_status"),
+            trigram("emphist_trgm_name", "worker_name_snapshot"),
+            trigram("emphist_trgm_code", "employee_code"),
+            trigram("emphist_trgm_uid", "uid"),
+            trigram("emphist_trgm_cccd", "worker_cccd_snapshot"),
         ]
         constraints = [
             *TenantModel.Meta.constraints,

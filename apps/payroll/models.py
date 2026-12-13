@@ -9,6 +9,7 @@ from django.db import models
 
 from apps.companies.models import CompanyFile, TenantModel
 from apps.core.fields import hours, money
+from apps.core.indexes import trigram
 from apps.workforce.models import EmploymentHistory, Factory, Worker
 
 User = settings.AUTH_USER_MODEL
@@ -28,7 +29,8 @@ class AttendanceRecord(TenantModel):
 
     class Meta(TenantModel.Meta):
         ordering = ("-date",)
-        indexes = [models.Index(fields=("worker", "-date"))]
+        indexes = [models.Index(fields=("worker", "-date")),
+                   models.Index(fields=("company", "-date"), name="attrec_company_date")]
         verbose_name = "Chấm công ngày"
 
 
@@ -60,6 +62,7 @@ class AttendanceItem(TenantModel):
 
     class Meta(TenantModel.Meta):
         ordering = ("-month", "-round_no")
+        indexes = [models.Index(fields=("company", "-month", "-round_no"), name="attitem_company_month")]
         verbose_name = "Check công NLĐ"
 
 
@@ -81,6 +84,7 @@ class SalaryItem(TenantModel):
 
     class Meta(TenantModel.Meta):
         ordering = ("-month", "-round_no")
+        indexes = [models.Index(fields=("company", "-month", "-round_no"), name="salitem_company_month")]
         verbose_name = "Check lương NLĐ"
 
 
@@ -127,7 +131,13 @@ class Advance(TenantModel):
 
     class Meta(TenantModel.Meta):
         ordering = ("-created_at",)
-        indexes = [models.Index(fields=("company", "status", "-created_at"))]
+        indexes = [
+            models.Index(fields=("company", "status", "-created_at")),
+            models.Index(fields=("company", "-created_at"), name="advance_company_created"),
+            trigram("advance_trgm_name", "full_name"),
+            trigram("advance_trgm_code", "employee_code"),
+            trigram("advance_trgm_phone", "phone"),
+        ]
         verbose_name = "Tạm ứng"
         verbose_name_plural = "Tạm ứng"
 
@@ -164,6 +174,7 @@ class SalaryHold(TenantModel):
 
     class Meta(TenantModel.Meta):
         ordering = ("-created_at",)
+        indexes = [models.Index(fields=("company", "-created_at"), name="salhold_company_created")]
         verbose_name = "Giữ lương"
         verbose_name_plural = "Giữ lương"
 
@@ -177,6 +188,7 @@ class EmployeeMonthlyHours(TenantModel):
 
     class Meta(TenantModel.Meta):
         ordering = ("-month",)
+        indexes = [models.Index(fields=("company", "month"), name="monthhours_company_month")]
         constraints = [
             models.UniqueConstraint(fields=("employment_history", "month"), name="uniq_monthly_hours_history_month"),
         ]

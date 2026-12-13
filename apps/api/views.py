@@ -21,6 +21,7 @@ from apps.companies.tenancy import HasCompanyAccess
 from apps.companies.uid import allocate as allocate_uid
 from apps.companies.views import CompanyFileViewSet
 from apps.console.serializers import AccountSerializer
+from apps.core.throttles import heavy_throttles
 from apps.modules.access import RESOURCE_APPS, AppEnabled
 from apps.payroll.models import Advance, SalaryHold
 from apps.trash.services import move_to_trash
@@ -631,6 +632,7 @@ class EmploymentExportView(APIView):
 
     permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
     required_apps = RESOURCE_APPS["employment-histories"]
+    throttle_classes = heavy_throttles()
 
     def post(self, request):
         from datetime import date as date_cls

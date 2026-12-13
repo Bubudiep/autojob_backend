@@ -22,7 +22,9 @@ Thứ tự "mới nhất": join_date ↓, created ↓, leave_date ↓ (`compareR
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
+from django.core.cache import cache
 from django.db.models import Q
+from django.db.models.signals import post_delete, post_save
 from django.utils import timezone
 
 from .models import EmploymentHistory, FactoryManager
@@ -121,9 +123,51 @@ def staff_scope(company, user, today: date | None = None) -> StaffScope:
     return scope
 
 
+# --- Cache phạm vi staff ---------------------------------------------------------------------------------
+# Tính phạm vi tốn ~50 ms với công ty vài chục nghìn lịch sử, và chạy ở gần như mọi request của staff → cache theo
+# (công ty, staff, ngày). Mọi thay đổi lịch sử đi làm / phân công nhà máy / cài đặt công ty tăng "phiên bản phạm vi"
+# của công ty nên cache cũ bị bỏ ngay; ghi hàng loạt không qua signal thì cache tự hết hạn sau SCOPE_CACHE_TTL.
+SCOPE_CACHE_TTL = 120
+
+
+def _version_key(company_id) -> str:
+    return f"staffscope:ver:{company_id}"
+
+
+def bump_scope_version(company_id) -> None:
+    try:
+        cache.incr(_version_key(company_id))
+    except ValueError:
+        cache.set(_version_key(company_id), 1, None)
+
+
+def cached_staff_scope(company, user) -> StaffScope:
+    today = timezone.localdate()
+    version = cache.get(_version_key(company.pk), 0)
+    key = f"staffscope:{company.pk}:{user.pk}:{today.isoformat()}:{version}"
+    scope = cache.get(key)
+    if scope is None:
+        scope = staff_scope(company, user, today)
+        cache.set(key, scope, SCOPE_CACHE_TTL)
+    return scope
+
+
+def _on_scope_change(sender, instance, **kwargs):
+    if instance.company_id:
+        bump_scope_version(instance.company_id)
+
+
+def connect_scope_signals():
+    from apps.companies.models import CompanySettings
+
+    for model in (EmploymentHistory, FactoryManager, CompanySettings):
+        post_save.connect(_on_scope_change, sender=model, dispatch_uid=f"staffscope:{model.__name__}:save")
+        post_delete.connect(_on_scope_change, sender=model, dispatch_uid=f"staffscope:{model.__name__}:delete")
+
+
 def request_staff_scope(request) -> StaffScope:
-    """Tính 1 lần cho mỗi request."""
+    """Tính 1 lần cho mỗi request (và cache giữa các request, xem `cached_staff_scope`)."""
     cached = getattr(request, "_staff_scope", None)
     if cached is None:
-        cached = request._staff_scope = staff_scope(request.company, request.user)
+        cached = request._staff_scope = cached_staff_scope(request.company, request.user)
     return cached

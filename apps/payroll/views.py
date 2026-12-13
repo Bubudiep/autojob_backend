@@ -15,6 +15,7 @@ from rest_framework.views import APIView
 
 from apps.audit.models import StaffActionLog
 from apps.companies.tenancy import HasCompanyAccess, is_company_admin
+from apps.core.throttles import heavy_throttles
 from apps.modules.access import AppEnabled
 
 from . import excel_import, hour_stats, last_working_day, monthly_hours, salary
@@ -44,6 +45,7 @@ class _Base(APIView):
 
 class PayrollImportView(_Base):
     parser_classes = [MultiPartParser, FormParser]
+    throttle_classes = heavy_throttles()
 
     def post(self, request, kind):
         run, collection, label, _ = self.kind(kind)
@@ -113,6 +115,7 @@ class RankingImportView(_RankingBase):
     """POST /api/rankings/import/ (multipart: file, action=preview|commit)."""
 
     parser_classes = [MultiPartParser, FormParser]
+    throttle_classes = heavy_throttles()
 
     def post(self, request):
         upload = request.FILES.get("file")

@@ -31,6 +31,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "django.contrib.postgres",
     # third-party
     "rest_framework",
     "oauth2_provider",
@@ -151,9 +152,20 @@ REST_FRAMEWORK = {
     # Throttle theo IP lấy REMOTE_ADDR, bỏ qua X-Forwarded-For (giả mạo được → lách giới hạn).
     # Sau proxy: uvicorn --proxy-headers (tin 127.0.0.1) đã đặt REMOTE_ADDR = IP thật.
     "NUM_PROXIES": env.int("NUM_PROXIES", default=0),
-    # Đăng nhập app admin ngay trên trang (POST /api/public/platform-login/): chặn dò mật khẩu theo IP
+    # Chống spam toàn API (xem apps/core/throttles.py); đăng nhập / backup có giới hạn riêng bên dưới.
+    "EXCEPTION_HANDLER": "apps.core.exceptions.exception_handler",
+    "DEFAULT_THROTTLE_CLASSES": [
+        "apps.core.throttles.UserThrottle",
+        "apps.core.throttles.AnonThrottle",
+        "apps.core.throttles.WriteThrottle",
+    ],
     "DEFAULT_THROTTLE_RATES": {
-        "platform_login": env("PLATFORM_LOGIN_RATE", default="10/min"),  # theo IP
+        "user": env("USER_THROTTLE_RATE", default="600/min"),  # 1 tài khoản: ~10 request/giây liên tục
+        "anon": env("ANON_THROTTLE_RATE", default="300/min"),  # chưa đăng nhập, theo IP (cả xưởng có thể chung 1 IP)
+        "write": env("WRITE_THROTTLE_RATE", default="120/min"),  # thêm / sửa / xoá của 1 tài khoản
+        "heavy": env("HEAVY_THROTTLE_RATE", default="20/min"),  # xuất Excel, nhập file
+        # Đăng nhập app admin ngay trên trang (POST /api/public/platform-login/): chặn dò mật khẩu theo IP
+        "platform_login": env("PLATFORM_LOGIN_RATE", default="10/min"),
         "backup": env("BACKUP_THROTTLE_RATE", default="10/hour"),  # xuất / khôi phục backup (nặng)
         # theo IP — rộng hơn vì cả xưởng có thể chung 1 IP (wifi nhà máy) đăng nhập đầu ca
         "company_login": env("COMPANY_LOGIN_RATE", default="60/min"),
