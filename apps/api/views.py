@@ -22,6 +22,7 @@ from apps.companies.uid import allocate as allocate_uid
 from apps.companies.views import CompanyFileViewSet
 from apps.console.serializers import AccountSerializer
 from apps.core.throttles import heavy_throttles
+from apps.core.uploads import prepare_upload
 from apps.modules.access import RESOURCE_APPS, AppEnabled
 from apps.payroll.models import Advance, SalaryHold
 from apps.trash.services import move_to_trash
@@ -343,6 +344,51 @@ class CompanySettingsView(APIView):
         return Response(ser.data)
 
 
+def _plan_dict(plan) -> dict:
+    return {"id": plan.pk, "code": plan.code, "name": plan.name, "description": plan.description,
+            "price_per_month": int(plan.price_per_month), "features": plan.features or [],
+            "max_users": plan.max_users, "max_workers": plan.max_workers, "max_factories": plan.max_factories,
+            "max_partners": plan.max_partners,
+            "max_storage_bytes": plan.max_storage_mb * 1024 * 1024 if plan.max_storage_mb is not None else None}
+
+
+class CompanyPlanView(APIView):
+    """GET /api/settings/plan/ — gói đang dùng, hạn dùng, mức đã dùng / hạn mức (đã tính ghi đè riêng của công ty)
+    và các gói đang bán để so sánh. Chỉ chủ / quản trị công ty; đổi gói do quản trị nền tảng làm."""
+
+    permission_classes = [IsAuthenticated, HasCompanyAccess]
+
+    def get(self, request):
+        from apps.companies.models import Plan
+        from apps.workforce.models import Factory, RecruitmentEntity
+
+        if not is_company_admin(request):
+            raise PermissionDenied("Chỉ chủ / quản trị công ty xem được thông tin gói.")
+        c = request.company
+        today = timezone.localdate()
+        usage = [
+            {"key": "users", "label": "Tài khoản", "used": User.objects.filter(company=c, is_active=True).count(),
+             "limit": c.max_users},
+            {"key": "workers", "label": "Người lao động", "used": Worker.objects.filter(company=c).count(),
+             "limit": c.max_workers},
+            {"key": "factories", "label": "Nhà máy", "used": Factory.objects.filter(company=c).count(),
+             "limit": c.max_factories},
+            {"key": "partners", "label": "Nhà chính / đối tác",
+             "used": RecruitmentEntity.objects.filter(company=c).count(), "limit": c.max_partners},
+            {"key": "storage", "label": "Dung lượng", "used": c.storage_used_bytes(), "limit": c.max_storage_bytes,
+             "unit": "bytes"},
+        ]
+        return Response({
+            "plan": _plan_dict(c.plan) if c.plan else None,
+            "plan_started_at": c.plan_started_at,
+            "plan_expires_at": c.plan_expires_at,
+            "plan_expired": c.plan_expired,
+            "days_left": (c.plan_expires_at - today).days if c.plan_expires_at else None,
+            "usage": usage,
+            "plans": [_plan_dict(p) for p in Plan.objects.filter(is_active=True)],
+        })
+
+
 # --- Dashboard --------------------------------------------------------------
 class DashboardStatsView(APIView):
     permission_classes = [IsAuthenticated, HasCompanyAccess]
@@ -451,6 +497,7 @@ def save_cccd_upload(request, upload):
     """Lưu ảnh CCCD thành CompanyFile (tính dung lượng gói). Ảnh CCCD đi theo app Lao động, không cần app Tài liệu."""
     if not (getattr(upload, "content_type", "") or "").startswith("image/"):
         raise ValidationError({"file": "Chỉ nhận file ảnh."})
+    upload = prepare_upload(upload, strict_image=True)  # ảnh hỏng → báo lỗi; nén về IMAGE_MAX_SIDE
     view = CompanyFileViewSet(request=request, format_kwarg=None, action="create", kwargs={})
     fs = CompanyFileSerializer(data={"file": upload, "category": "documents"}, context=view.get_serializer_context())
     fs.is_valid(raise_exception=True)

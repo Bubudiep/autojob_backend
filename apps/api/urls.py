@@ -15,6 +15,7 @@ from apps.trash.views import DeletedRecordViewSet
 
 from .views import (
     VIEWSETS,
+    CompanyPlanView,
     CompanySettingsView,
     DashboardStatsView,
     EmploymentExportView,
@@ -33,6 +34,7 @@ router.register("trash", DeletedRecordViewSet, basename="trash")
 
 urlpatterns = [
     path("settings/", CompanySettingsView.as_view(), name="company-settings"),
+    path("settings/plan/", CompanyPlanView.as_view(), name="company-plan"),
     path("dashboard/stats/", DashboardStatsView.as_view(), name="dashboard-stats"),
     path("dashboard/workforce/", WorkforceChecksView.as_view(), name="dashboard-workforce"),
     path("hour-stats/", HourStatsView.as_view(), name="hour-stats"),

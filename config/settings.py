@@ -216,6 +216,12 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 MEDIA_ROOT = Path(env("FILES_ROOT", default=str(BASE_DIR.parent / "files")))
 MEDIA_URL = "/media/"
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
+# File tải lên (apps/core/uploads.py): dung lượng tối đa, ảnh tự thu nhỏ + nén JPEG, bỏ metadata
+MAX_UPLOAD_MB = env.int("MAX_UPLOAD_MB", default=20)  # file thường (PDF, Excel, Word…)
+MAX_IMAGE_UPLOAD_MB = env.int("MAX_IMAGE_UPLOAD_MB", default=15)  # ảnh gốc trước khi nén
+IMAGE_MAX_SIDE = env.int("IMAGE_MAX_SIDE", default=2048)  # cạnh dài tối đa sau khi nén (px) — vẫn đọc rõ CCCD
+IMAGE_QUALITY = env.int("IMAGE_QUALITY", default=82)  # chất lượng JPEG 1–95
+IMAGE_MAX_PIXELS = env.int("IMAGE_MAX_PIXELS", default=50_000_000)  # ảnh lớn hơn (50 MP) bị từ chối
 DATA_UPLOAD_MAX_MEMORY_SIZE = 20 * 1024 * 1024
 
 # --- Security (production) -----------------------------------------------

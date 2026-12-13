@@ -5,6 +5,7 @@ from apps.accounts.models import Profile, User
 from apps.companies.models import Company, Plan
 from apps.companies.serializers import branding_url
 from apps.companies.theme import effective_theme, validate_theme
+from apps.core.uploads import prepare_upload
 
 
 class PlanSerializer(serializers.ModelSerializer):
@@ -67,6 +68,16 @@ class CompanySerializer(serializers.ModelSerializer):
 
     def validate_theme(self, value):
         return validate_theme(value)
+
+    # logo / ảnh đại diện hiện nhỏ, ảnh nền phủ màn hình → nén theo cỡ hiển thị
+    def validate_logo(self, value):
+        return prepare_upload(value, strict_image=True, max_side=1024, field=None) if value else value
+
+    def validate_avatar(self, value):
+        return prepare_upload(value, strict_image=True, max_side=1024, field=None) if value else value
+
+    def validate_background(self, value):
+        return prepare_upload(value, strict_image=True, max_side=2560, field=None) if value else value
 
     def validate_code(self, value):
         if self.instance and self.instance.code != value:

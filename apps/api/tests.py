@@ -17,6 +17,17 @@ from apps.payroll.models import Advance
 from apps.workforce.models import EmploymentHistory, Factory, RecruitmentEntity, Worker
 
 
+def image_bytes(fmt="JPEG", size=(8, 8), color=(200, 30, 30)) -> bytes:
+    """Ảnh thật (Pillow) — upload ảnh giờ được đọc / nén ở server (apps/core/uploads.py)."""
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, fmt)
+    return buf.getvalue()
+
+
 class TmpMediaMixin:
     @classmethod
     def setUpClass(cls):
@@ -1224,9 +1235,15 @@ class PermissionMatrixTests(TmpMediaMixin, TestCase):
 
     def test_uploaded_html_never_inline(self):
         api = client_for(self.admin, self.c)
-        fid = api.post("/api/files/", {"file": SimpleUploadedFile("x.html", b"<script>alert(1)</script>", "text/html")},
-                       format="multipart").data["id"]
-        res = api.get(f"/api/files/{fid}/download/?inline=1")
+        res = api.post("/api/files/", {"file": SimpleUploadedFile("x.html", b"<script>alert(1)</script>", "text/html")},
+                       format="multipart")
+        self.assertEqual(res.status_code, 400)  # đuôi nguy hiểm bị chặn ngay khi tải lên
+        # file html cũ (tải lên trước khi chặn đuôi) vẫn không bao giờ mở inline
+        from django.core.files.base import ContentFile
+
+        legacy = CompanyFile.objects.create(company=self.c, original_name="x.html",
+                                            file=ContentFile(b"<script>alert(1)</script>", name="x.html"))
+        res = api.get(f"/api/files/{legacy.pk}/download/?inline=1")
         self.assertTrue(res["Content-Disposition"].startswith("attachment"))
         pid = api.post("/api/files/", {"file": SimpleUploadedFile("a.png", b"png", "image/png")}, format="multipart").data["id"]
         self.assertTrue(api.get(f"/api/files/{pid}/download/?inline=1")["Content-Disposition"].startswith("inline"))
@@ -1503,8 +1520,8 @@ class QuickWorkerCreateTests(TmpMediaMixin, TestCase):
 
         api = client_for(self.admin, self.c)
         res = api.post("/api/workers/quick-create/", self.payload(
-            front_image=SimpleUploadedFile("t.jpg", b"jpg", "image/jpeg"),
-            back_image=SimpleUploadedFile("s.jpg", b"jpg", "image/jpeg")), format="multipart")
+            front_image=SimpleUploadedFile("t.jpg", image_bytes(), "image/jpeg"),
+            back_image=SimpleUploadedFile("s.jpg", image_bytes(), "image/jpeg")), format="multipart")
         self.assertEqual(res.status_code, 201, res.data)
         w = Worker.objects.get(pk=res.data["worker"])
         self.assertEqual((w.phone, w.uid), ("0912345678", res.data["uid"]))
@@ -1524,7 +1541,7 @@ class QuickWorkerCreateTests(TmpMediaMixin, TestCase):
         staff = User.objects.create_user("st", "x", company=self.c, role="staff")
         before = CompanyFile.objects.count()
         res = client_for(staff, self.c).post("/api/workers/quick-create/", self.payload(
-            front_image=SimpleUploadedFile("t.jpg", b"jpg", "image/jpeg")), format="multipart")
+            front_image=SimpleUploadedFile("t.jpg", image_bytes(), "image/jpeg")), format="multipart")
         self.assertEqual(res.status_code, 403, res.data)
         self.assertFalse(Worker.objects.filter(company=self.c).exists())
         self.assertEqual(CompanyFile.objects.count(), before)
@@ -1546,7 +1563,7 @@ class WorkerCccdImageTests(TmpMediaMixin, TestCase):
         url = f"/api/workers/{w.pk}/cccd-image/"
 
         def img(name="a.jpg"):
-            return SimpleUploadedFile(name, b"jpg", "image/jpeg")
+            return SimpleUploadedFile(name, image_bytes(), "image/jpeg")
 
         res = api.post(url, {"side": "front", "file": img()}, format="multipart")
         self.assertEqual(res.status_code, 200, res.data)
@@ -1582,7 +1599,7 @@ class WorkerCccdImageTests(TmpMediaMixin, TestCase):
         w = Worker.objects.create(company=c, full_name="A", cccd="001234567890")
         staff = User.objects.create_user("st", "x", company=c, role="staff")
         res = client_for(staff, c).post(f"/api/workers/{w.pk}/cccd-image/",
-                                        {"side": "front", "file": SimpleUploadedFile("a.jpg", b"j", "image/jpeg")},
+                                        {"side": "front", "file": SimpleUploadedFile("a.jpg", image_bytes(), "image/jpeg")},
                                         format="multipart")
         self.assertEqual(res.status_code, 404)  # ngoài phạm vi staff
         wuser = User.objects.create_user("w", "x", company=c, role="worker")
@@ -1727,11 +1744,20 @@ class AvatarTests(TmpMediaMixin, TestCase):
         self.assertEqual((u.profile.avatar_id, u.profile.hometown), (None, "HN"))
         self.assertEqual(api.post("/api/me/avatar/", {"file": SimpleUploadedFile("a.html", b"<x>")},
                                   format="multipart").status_code, 400)
-        res = api.post("/api/me/avatar/", {"file": SimpleUploadedFile("a.png", b"png1", "image/png")}, format="multipart")
+        self.assertEqual(api.post("/api/me/avatar/", {"file": SimpleUploadedFile("a.png", b"png1", "image/png")},
+                                  format="multipart").status_code, 400)  # không phải ảnh thật
+        png1 = image_bytes("PNG")
+        res = api.post("/api/me/avatar/", {"file": SimpleUploadedFile("a.png", png1, "image/png")}, format="multipart")
         self.assertEqual(res.status_code, 200, res.data)
         first = res.data["profile"]["avatar"]
-        self.assertEqual(b"".join(api.get("/api/me/avatar/").streaming_content), b"png1")
-        res = api.post("/api/me/avatar/", {"file": SimpleUploadedFile("b.png", b"png2", "image/png")}, format="multipart")
+        self.assertEqual(b"".join(api.get("/api/me/avatar/").streaming_content), png1)  # ảnh nhỏ giữ nguyên
+        res = api.post("/api/me/avatar/", {"file": SimpleUploadedFile("b.jpg", image_bytes(size=(1500, 900)),
+                                                                      "image/jpeg")}, format="multipart")
+        from PIL import Image
+
+        new = CompanyFile.objects.get(pk=res.data["profile"]["avatar"])
+        with Image.open(new.file.path) as im:
+            self.assertEqual(im.size, (512, 307))  # ảnh đại diện thu về 512 px
         self.assertFalse(CompanyFile.objects.filter(pk=first).exists())  # ảnh cũ đã xoá
         self.assertEqual(api.delete("/api/me/avatar/").status_code, 204)
         self.assertEqual(api.get("/api/me/avatar/").status_code, 404)
@@ -1762,3 +1788,83 @@ class ThrottleTests(TestCase):
         with mock.patch.object(UserThrottle, "THROTTLE_RATES", {"user": "3/min"}):
             codes = [admin.get("/api/factories/").status_code for _ in range(5)]
             self.assertEqual(codes[-1], 429)
+
+
+class UploadLimitTests(TmpMediaMixin, TestCase):
+    """Giới hạn dung lượng / đuôi file, nén + thu nhỏ ảnh, bỏ metadata (apps/core/uploads.py)."""
+
+    def setUp(self):
+        self.c = Company.objects.create(code="up", name="UP")
+        self.api = client_for(User.objects.create_user("ad", "x", company=self.c, role="admin"), self.c)
+
+    def post(self, name, data, ctype):
+        return self.api.post("/api/files/", {"file": SimpleUploadedFile(name, data, ctype)}, format="multipart")
+
+    def test_image_resized_and_compressed(self):
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        exif = Image.Exif()
+        exif[0x010F] = "MayChup"  # Make
+        Image.new("RGB", (4000, 3000), (10, 120, 200)).save(buf, "PNG", exif=exif)
+        res = self.post("big.png", buf.getvalue(), "image/png")
+        self.assertEqual(res.status_code, 201, res.data)
+        f = CompanyFile.objects.get(pk=res.data["id"])
+        self.assertEqual((f.content_type, f.original_name), ("image/jpeg", "big.jpg"))
+        self.assertLess(f.size, len(buf.getvalue()))
+        with Image.open(f.file.path) as im:
+            self.assertEqual((im.size, im.format, len(im.getexif())), ((2048, 1536), "JPEG", 0))
+
+    def test_transparent_png_stays_png(self):
+        import io
+
+        from PIL import Image
+
+        buf = io.BytesIO()
+        Image.new("RGBA", (3000, 1000), (0, 0, 0, 0)).save(buf, "PNG")
+        f = CompanyFile.objects.get(pk=self.post("logo.png", buf.getvalue(), "image/png").data["id"])
+        with Image.open(f.file.path) as im:
+            self.assertEqual((im.size, im.format), ((2048, 683), "PNG"))
+
+    def test_limits(self):
+        self.assertEqual(self.post("a.svg", b"<svg/>", "image/svg+xml").status_code, 400)
+        self.assertEqual(self.post("run.exe", b"MZ", "application/octet-stream").status_code, 400)
+        with override_settings(MAX_UPLOAD_MB=1):
+            res = self.post("big.pdf", b"0" * (1024 * 1024 + 1), "application/pdf")
+            self.assertEqual(res.status_code, 400)
+            self.assertIn("1 MB", str(res.data))
+        with override_settings(IMAGE_MAX_PIXELS=1000):
+            res = self.post("wide.jpg", image_bytes(size=(100, 100)), "image/jpeg")
+            self.assertEqual(res.status_code, 400)
+            self.assertIn("megapixel", str(res.data))
+        # file đuôi ảnh nhưng không đọc được: tài liệu thường vẫn lưu nguyên (ảnh CCCD / đại diện thì báo lỗi)
+        self.assertEqual(self.post("scan.png", b"not-an-image", "image/png").status_code, 201)
+
+
+class CompanyPlanTests(TestCase):
+    """Tab Gói dịch vụ trong Cài đặt công ty: gói, hạn dùng, mức dùng (có ghi đè riêng), các gói đang bán."""
+
+    def test_plan_info(self):
+        from apps.companies.models import Plan
+
+        basic = Plan.objects.create(code="b", name="Cơ bản", max_workers=100, max_factories=5, max_storage_mb=10,
+                                    price_per_month=990000, features=["Chấm công"])
+        Plan.objects.create(code="p", name="Pro", order=1)
+        Plan.objects.create(code="old", name="Cũ", is_active=False)
+        c = Company.objects.create(code="pl", name="PL", plan=basic, max_factories_override=8,
+                                   plan_expires_at=date.today() + timedelta(days=10))
+        Factory.objects.create(company=c, name="F1")
+        Worker.objects.create(company=c, full_name="A")
+        admin = User.objects.create_user("ad", "x", company=c, role="admin")
+        res = client_for(admin, c).get("/api/settings/plan/")
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual((res.data["plan"]["name"], res.data["days_left"], res.data["plan_expired"]), ("Cơ bản", 10, False))
+        usage = {u["key"]: (u["used"], u["limit"]) for u in res.data["usage"]}
+        self.assertEqual(usage["workers"], (1, 100))
+        self.assertEqual(usage["factories"], (1, 8))  # ghi đè của công ty thắng gói
+        self.assertEqual(usage["storage"][1], 10 * 1024 * 1024)
+        self.assertEqual([p["name"] for p in res.data["plans"]], ["Cơ bản", "Pro"])  # gói ngừng bán bị ẩn
+        staff = User.objects.create_user("st", "x", company=c, role="staff")
+        self.assertEqual(client_for(staff, c).get("/api/settings/plan/").status_code, 403)

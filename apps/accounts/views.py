@@ -18,6 +18,7 @@ from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from apps.companies.serializers import MyCompanySerializer
+from apps.core.uploads import prepare_upload
 
 from .clients import PLATFORM, access_grant, client_kind, user_fits
 from .forms import CompanyAuthenticationForm, PlatformAuthenticationForm
@@ -226,7 +227,7 @@ class MeAvatarView(APIView):
     """/api/me/avatar/ — AJ-105: GET ảnh đại diện của mình, POST (multipart `file`, ảnh ≤ 5 MB) đổi ảnh, DELETE gỡ ảnh.
     Lưu ở files/<code>/avatars/, không phụ thuộc app Tài liệu."""
 
-    MAX_SIZE = 5 * 1024 * 1024
+    AVATAR_MAX_SIDE = 512
     TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 
     def _profile(self, request):
@@ -264,8 +265,9 @@ class MeAvatarView(APIView):
         ctype = (mimetypes.guess_type(upload.name)[0] or "").lower()
         if ctype not in self.TYPES:
             raise ValidationError({"file": "Chỉ nhận ảnh PNG, JPG, WEBP, GIF."})
-        if upload.size > self.MAX_SIZE:
-            raise ValidationError({"file": "Ảnh tối đa 5 MB."})
+        # ảnh đại diện chỉ hiện nhỏ → thu về AVATAR_MAX_SIDE, bỏ metadata
+        upload = prepare_upload(upload, strict_image=True, max_side=self.AVATAR_MAX_SIDE)
+        ctype = getattr(upload, "content_type", "") or (mimetypes.guess_type(upload.name)[0] or ctype)
         company = request.user.company
         if company.max_storage_bytes is not None and company.storage_used_bytes() + upload.size > company.max_storage_bytes:
             raise ValidationError({"file": "Công ty đã dùng hết dung lượng của gói dịch vụ."})

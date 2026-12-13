@@ -1,9 +1,9 @@
 from django.urls import reverse
 from rest_framework import serializers
 
-from .models import Company, CompanyFile
+from apps.core.uploads import prepare_upload
 
-MAX_UPLOAD_SIZE = 20 * 1024 * 1024  # 20 MB
+from .models import Company, CompanyFile
 
 
 def branding_url(request, company: Company, kind: str) -> str | None:
@@ -63,9 +63,8 @@ class CompanyFileSerializer(serializers.ModelSerializer):
         extra_kwargs = {"file": {"write_only": True}}
 
     def validate_file(self, f):
-        if f.size > MAX_UPLOAD_SIZE:
-            raise serializers.ValidationError("File vượt quá 20 MB.")
-        return f
+        """Chặn đuôi nguy hiểm, giới hạn dung lượng, nén ảnh (apps/core/uploads.py)."""
+        return prepare_upload(f, field=None)
 
     def create(self, validated_data):
         f = validated_data["file"]
