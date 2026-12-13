@@ -18,6 +18,8 @@ django-environ==0.14.0
 channels[daphne]==4.3.2
 daphne==4.2.3
 channels-redis==4.3.0
+# Server production: nhiều worker (daphne chỉ 1 tiến trình). Dev vẫn dùng runserver (daphne).
+uvicorn[standard]==0.56.0
 psycopg[binary]==3.3.10
 cryptography==51.0.1
 Pillow==13.0.0
