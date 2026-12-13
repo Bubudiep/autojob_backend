@@ -356,7 +356,6 @@ class PocketBaseImporter:
             "hotline": s(rec.get("hotline")),
             "email": s(rec.get("email")),
             "about": s(rec.get("about")),
-            "require_approval": bool(rec.get("requireApproval")),
             "advance_limit": num(rec.get("advance_limit")),
             "advance_rules": s(rec.get("advance_rules")),
             "account_code_prefix": s(rec.get("account_code_prefix")),

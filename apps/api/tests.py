@@ -14,7 +14,7 @@ from rest_framework.test import APIClient
 from apps.accounts.models import User
 from apps.companies.models import Company, CompanyFile, Plan
 from apps.payroll.models import Advance
-from apps.workforce.models import EmploymentHistory, Factory, Worker
+from apps.workforce.models import EmploymentHistory, Factory, RecruitmentEntity, Worker
 
 
 class TmpMediaMixin:
@@ -137,6 +137,37 @@ class TenancyTests(TmpMediaMixin, TestCase):
         upload = SimpleUploadedFile("b.pdf", b"x", content_type="application/pdf")
         res = client_for(self.admin_a, self.a).post("/api/files/", {"file": upload}, format="multipart")
         self.assertEqual(res.status_code, 400)
+
+    def test_plan_limits_workers(self):
+        self.a.plan = Plan.objects.create(code="w1", name="W1", max_workers=1)
+        self.a.save()
+        api = client_for(self.admin_a, self.a)
+        Worker.objects.filter(company=self.a).delete()
+        self.assertEqual(api.post("/api/workers/", {"full_name": "A"}, format="json").status_code, 201)
+        res = api.post("/api/workers/", {"full_name": "B"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("giới hạn 1 người lao động", str(res.data))
+        self.a.max_workers_override = 5  # ghi đè gói
+        self.a.save()
+        self.assertEqual(api.post("/api/workers/", {"full_name": "B"}, format="json").status_code, 201)
+        row = client_for(User.objects.create_superuser("root", "root-pass-123")).get(f"/api/console/companies/{self.a.id}/").data
+        self.assertEqual((row["workers_count"], row["max_workers"]), (2, 5))
+
+    def test_plan_limits_factories_and_partners(self):
+        self.a.plan = Plan.objects.create(code="f1", name="F1", max_factories=1, max_partners=0)
+        self.a.save()
+        api = client_for(self.admin_a, self.a)
+        Factory.objects.filter(company=self.a).delete()
+        RecruitmentEntity.objects.filter(company=self.a).delete()
+        self.assertEqual(api.post("/api/factories/", {"name": "NM1"}, format="json").status_code, 201)
+        res = api.post("/api/factories/", {"name": "NM2"}, format="json")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("giới hạn 1 nhà máy", str(res.data))
+        res = api.post("/api/recruitment-entities/", {"name": "ĐT"}, format="json")
+        self.assertIn("giới hạn 0 nhà chính / đối tác", str(res.data))
+        self.a.max_partners_override = 2
+        self.a.save()
+        self.assertEqual(api.post("/api/recruitment-entities/", {"name": "ĐT"}, format="json").status_code, 201)
 
     def test_me_returns_company_key(self):
         res = client_for(self.admin_a).get("/api/me/")

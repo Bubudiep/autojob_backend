@@ -7,7 +7,8 @@ from pathlib import Path
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, ProtectedError, Q
+from django.db.models import Count, OuterRef, ProtectedError, Q, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -21,6 +22,7 @@ from apps.api.views import Pagination
 from apps.companies.models import Company, CompanyFile, Plan
 from apps.companies.storage import company_root, disk_usage, generate_company_key
 from apps.modules.views import CompanyAppsMixin
+from apps.workforce.models import Factory, RecruitmentEntity, Worker
 
 from .permissions import IsPlatformAdmin
 from .serializers import AccountSerializer, CompanySerializer, PlanSerializer
@@ -49,7 +51,16 @@ class CompanyViewSet(CompanyAppsMixin, viewsets.ModelViewSet):
     pagination_class = Pagination
 
     def get_queryset(self):
-        qs = Company.objects.select_related("plan").annotate(users_count=Count("users")).order_by("name")
+        def count(model):
+            sub = model.objects.filter(company=OuterRef("pk")).order_by().values("company").annotate(n=Count("id")).values("n")
+            return Coalesce(Subquery(sub), 0)
+
+        qs = (
+            Company.objects.select_related("plan")
+            .annotate(users_count=Count("users"), workers_count=count(Worker),
+                      factories_count=count(Factory), partners_count=count(RecruitmentEntity))
+            .order_by("name")
+        )
         active = self.request.query_params.get("is_active")
         if active in ("true", "false"):
             qs = qs.filter(is_active=active == "true")
@@ -115,6 +126,12 @@ class CompanyViewSet(CompanyAppsMixin, viewsets.ModelViewSet):
             {
                 "users": users,
                 "max_users": company.max_users,
+                "workers": Worker.objects.filter(company=company).count(),
+                "max_workers": company.max_workers,
+                "factories": Factory.objects.filter(company=company).count(),
+                "max_factories": company.max_factories,
+                "partners": RecruitmentEntity.objects.filter(company=company).count(),
+                "max_partners": company.max_partners,
                 "storage_used_bytes": company.storage_used_bytes(),
                 "storage_on_disk_bytes": disk_usage(company.code),
                 "max_storage_bytes": company.max_storage_bytes,

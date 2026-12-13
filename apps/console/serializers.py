@@ -21,6 +21,12 @@ class CompanySerializer(serializers.ModelSerializer):
     storage_used_bytes = serializers.SerializerMethodField()
     max_users = serializers.IntegerField(read_only=True)
     max_storage_bytes = serializers.IntegerField(read_only=True)
+    max_workers = serializers.IntegerField(read_only=True)
+    max_factories = serializers.IntegerField(read_only=True)
+    max_partners = serializers.IntegerField(read_only=True)
+    workers_count = serializers.IntegerField(read_only=True, default=0)
+    factories_count = serializers.IntegerField(read_only=True, default=0)
+    partners_count = serializers.IntegerField(read_only=True, default=0)
     logo_url = serializers.SerializerMethodField()
     avatar_url = serializers.SerializerMethodField()
     background_url = serializers.SerializerMethodField()
@@ -38,7 +44,9 @@ class CompanySerializer(serializers.ModelSerializer):
             "logo", "avatar", "background", "logo_url", "avatar_url", "background_url",
             "plan", "plan_name", "plan_started_at", "plan_expires_at",
             "max_users_override", "max_storage_mb_override", "max_users", "max_storage_bytes",
-            "users_count", "storage_used_bytes", "is_active", "note", "created_at", "updated_at",
+            "max_workers_override", "max_workers", "workers_count",
+            "max_factories_override", "max_factories", "factories_count",
+            "max_partners_override", "max_partners", "partners_count", "users_count", "storage_used_bytes", "is_active", "note", "created_at", "updated_at",
         )
         read_only_fields = ("id", "api_key", "created_at", "updated_at")
 

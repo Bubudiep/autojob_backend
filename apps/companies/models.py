@@ -22,6 +22,9 @@ class Plan(TimeStampedModel):
     description = models.TextField(blank=True)
     max_users = models.PositiveIntegerField("Số tài khoản tối đa", null=True, blank=True)
     max_storage_mb = models.PositiveIntegerField("Dung lượng tối đa (MB)", null=True, blank=True)
+    max_workers = models.PositiveIntegerField("Số người lao động tối đa", null=True, blank=True)
+    max_factories = models.PositiveIntegerField("Số nhà máy tối đa", null=True, blank=True)
+    max_partners = models.PositiveIntegerField("Số nhà chính / đối tác tối đa", null=True, blank=True)
     price_per_month = models.DecimalField("Giá / tháng (VND)", max_digits=14, decimal_places=0, default=0)
     features = models.JSONField("Tính năng", default=list, blank=True)
     is_active = models.BooleanField(default=True)
@@ -70,6 +73,9 @@ class Company(TimeStampedModel):
     plan_expires_at = models.DateField(null=True, blank=True)
     max_users_override = models.PositiveIntegerField("Số tài khoản tối đa (ghi đè gói)", null=True, blank=True)
     max_storage_mb_override = models.PositiveIntegerField("Dung lượng tối đa MB (ghi đè gói)", null=True, blank=True)
+    max_workers_override = models.PositiveIntegerField("Số người lao động tối đa (ghi đè gói)", null=True, blank=True)
+    max_factories_override = models.PositiveIntegerField("Số nhà máy tối đa (ghi đè gói)", null=True, blank=True)
+    max_partners_override = models.PositiveIntegerField("Số nhà chính / đối tác tối đa (ghi đè gói)", null=True, blank=True)
     is_active = models.BooleanField("Đang hoạt động", default=True)
     note = models.TextField("Ghi chú nội bộ", blank=True)
 
@@ -96,6 +102,25 @@ class Company(TimeStampedModel):
         if self.max_users_override is not None:
             return self.max_users_override
         return self.plan.max_users if self.plan else None
+
+    def _limit(self, name: str) -> int | None:
+        """Hạn mức `name` (max_workers / max_factories / max_partners): ghi đè của công ty > gói > không giới hạn."""
+        override = getattr(self, f"{name}_override")
+        if override is not None:
+            return override
+        return getattr(self.plan, name) if self.plan else None
+
+    @property
+    def max_workers(self) -> int | None:
+        return self._limit("max_workers")
+
+    @property
+    def max_factories(self) -> int | None:
+        return self._limit("max_factories")
+
+    @property
+    def max_partners(self) -> int | None:
+        return self._limit("max_partners")
 
     @property
     def max_storage_bytes(self) -> int | None:
@@ -179,7 +204,6 @@ class CompanySettings(TenantModel):
     about = models.TextField(blank=True)
     logo = models.ForeignKey(CompanyFile, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
     install_guide_images = models.ManyToManyField(CompanyFile, blank=True, related_name="+")
-    require_approval = models.BooleanField(default=False)
     advance_limit = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     advance_rules = models.TextField(blank=True)
     account_code_prefix = models.CharField(max_length=20, blank=True)

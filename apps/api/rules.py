@@ -16,7 +16,7 @@ from apps.approvals.models import Complaint
 from apps.chat.models import ChatJoinRequest
 from apps.payroll.models import Advance, SalaryHold
 from apps.workforce.history_rules import enforce_history
-from apps.workforce.models import EmploymentHistory, Worker
+from apps.workforce.models import EmploymentHistory, Factory, RecruitmentEntity, Worker
 
 ADVANCE_ADMIN_FIELDS = ("admin_note", "resolved_at", "disbursed", "disbursed_at",
                         "recovery_status", "recovery_note", "recovered_at")
@@ -41,6 +41,13 @@ STAFF_UPDATE_LOCKED = {
     Advance: ADVANCE_ADMIN_FIELDS,
     Worker: ("user", "status", "chat_blocked", "approval_status", "bank_info_status"),
     SalaryHold: SALARY_HOLD_ADMIN_FIELDS,
+}
+
+# Hạn mức theo gói dịch vụ: model → (thuộc tính Company, tên hiển thị)
+PLAN_LIMITS = {
+    Worker: ("max_workers", "người lao động"),
+    Factory: ("max_factories", "nhà máy"),
+    RecruitmentEntity: ("max_partners", "nhà chính / đối tác"),
 }
 
 # Giữ lương — admin: Đã nhận → Đã duyệt / Từ chối (kèm lý do); Đã duyệt → Đã chi
@@ -76,6 +83,8 @@ def enforce(request, model, serializer) -> None:
     role = request.role
     data, instance = serializer.validated_data, serializer.instance
     is_create = instance is None
+    if is_create and model in PLAN_LIMITS:
+        _check_plan_limit(request.company, model)
     if model is Worker:
         _validate_worker_numbers(data)
     if model is EmploymentHistory and role != User.Role.WORKER:
@@ -104,6 +113,14 @@ def enforce(request, model, serializer) -> None:
         _admin_salary_hold(request, data, instance)
     elif model is Advance:
         _admin_advance(data, instance)
+
+
+def _check_plan_limit(company, model) -> None:
+    """Gói dịch vụ giới hạn số bản ghi (Plan.max_* / Company.max_*_override). Chỉ chặn tạo mới."""
+    attr, label = PLAN_LIMITS[model]
+    limit = getattr(company, attr)
+    if limit is not None and model.objects.filter(company=company).count() >= limit:
+        raise ValidationError({"detail": f"Công ty đã đạt giới hạn {limit} {label} của gói. Liên hệ để nâng gói."})
 
 
 def _staff_advance(request, data: dict, instance) -> None:
