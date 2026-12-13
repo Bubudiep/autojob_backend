@@ -31,8 +31,8 @@ PERMS = [IsPlatformAdmin, IsOpsAdmin]
 
 
 def client_ip(request):
-    # X-Forwarded-For do người gửi tự đặt được → không tin. Trên server, daphne chạy --proxy-headers
-    # đọc X-Real-IP (nginx gán từ CF-Connecting-IP) nên REMOTE_ADDR đã là IP thật.
+    # X-Forwarded-For do người gửi tự đặt được → không tin. Trên server, uvicorn --proxy-headers lấy IP
+    # nginx nối vào cuối X-Forwarded-For (từ CF-Connecting-IP) nên REMOTE_ADDR đã là IP thật.
     return request.META.get("REMOTE_ADDR") or None
 
 

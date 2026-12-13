@@ -137,7 +137,7 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.PageNumberPagination",
     "PAGE_SIZE": 50,
     # Throttle theo IP lấy REMOTE_ADDR, bỏ qua X-Forwarded-For (giả mạo được → lách giới hạn).
-    # Sau proxy: daphne --proxy-headers --proxy-headers-host X-Real-IP đã đặt REMOTE_ADDR = IP thật.
+    # Sau proxy: uvicorn --proxy-headers (tin 127.0.0.1) đã đặt REMOTE_ADDR = IP thật.
     "NUM_PROXIES": env.int("NUM_PROXIES", default=0),
     # Đăng nhập app admin ngay trên trang (POST /api/public/platform-login/): chặn dò mật khẩu theo IP
     "DEFAULT_THROTTLE_RATES": {
