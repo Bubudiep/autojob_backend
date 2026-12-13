@@ -12,7 +12,7 @@ from oauth2_provider.models import AccessToken, Application
 from rest_framework.test import APIClient
 
 from apps.accounts.models import User
-from apps.companies.models import Company, CompanyFile, Plan
+from apps.companies.models import Company, CompanyFile, CompanySettings, Plan
 from apps.payroll.models import Advance
 from apps.workforce.models import EmploymentHistory, Factory, RecruitmentEntity, Worker
 
@@ -648,6 +648,15 @@ class StaffScopeTests(TmpMediaMixin, TestCase):
         self.assertEqual(api.get(f"/api/workers/{self.w_none.id}/").status_code, 404)
         self.assertEqual(api.get(f"/api/workers/{self.w_new.id}/").status_code, 404)
 
+    def test_settings_toggle_staff_visibility(self):
+        api = client_for(self.staff, self.c)
+        CompanySettings.objects.update_or_create(company=self.c, defaults={"staff_see_managed_factories": False})
+        self.assertEqual(self.names(api, "/api/workers/"), ["Tuyển xưa", "Tôi tuyển"])
+        CompanySettings.objects.filter(company=self.c).update(staff_see_managed_factories=True, staff_see_recruited=False)
+        self.assertEqual(self.names(api, "/api/workers/"), sorted(["Đang làm", "Nghỉ gần"]))
+        CompanySettings.objects.filter(company=self.c).update(staff_see_managed_factories=False)
+        self.assertEqual(self.names(api, "/api/workers/"), [])
+
     def test_expired_factory_assignment_not_counted(self):
         from apps.workforce.models import FactoryManager
 
@@ -731,6 +740,18 @@ class StaffScopeTests(TmpMediaMixin, TestCase):
         self.assertEqual(res.status_code, 200, res.data)
         self.assertIsNotNone(SalaryHold.objects.get(pk=hid).cancelled_at)
         self.assertEqual(api.patch(f"/api/salary-holds/{hid}/", {"status": "received"}, format="json").status_code, 403)
+
+    def test_worker_create_managers_only(self):
+        body = {"full_name": "NLĐ mới"}
+        # mặc định: staff nào cũng thêm được
+        self.assertEqual(client_for(self.other_staff, self.c).post("/api/workers/", body, format="json").status_code, 201)
+        CompanySettings.objects.update_or_create(company=self.c, defaults={"worker_create_managers_only": True})
+        res = client_for(self.other_staff, self.c).post("/api/workers/", body, format="json")
+        self.assertEqual(res.status_code, 403)
+        self.assertIn("quản lý nhà máy", str(res.data))
+        # staff đang quản lý nhà máy và quản trị vẫn thêm được
+        self.assertEqual(client_for(self.staff, self.c).post("/api/workers/", body, format="json").status_code, 201)
+        self.assertEqual(client_for(self.admin, self.c).post("/api/workers/", body, format="json").status_code, 201)
 
     def test_dashboard_scoped(self):
         data = client_for(self.staff, self.c).get("/api/dashboard/stats/").data

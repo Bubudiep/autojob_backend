@@ -115,6 +115,13 @@ class ResourceViewSet(viewsets.ModelViewSet):
         data, instance = serializer.validated_data, serializer.instance
         model = res.model
 
+        if model is Worker and instance is None:
+            # Cài đặt công ty: chỉ người quản lý nhà máy (đang được phân công) mới thêm NLĐ
+            settings = CompanySettings.objects.filter(company=request.company).first()
+            if settings and settings.worker_create_managers_only and not request_staff_scope(request).factories:
+                raise PermissionDenied("Công ty chỉ cho người quản lý nhà máy thêm người lao động.")
+            return
+
         if model is EmploymentHistory:
             # canReportJoin / canUseEmploymentFactory: nhà máy mình quản lý, hoặc công ty cho chọn mọi nhà máy
             factory = data.get("factory")

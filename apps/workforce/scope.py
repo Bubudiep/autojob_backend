@@ -68,13 +68,24 @@ def _within_90_days(h: dict, today: date) -> bool:
 
 
 def staff_scope(company, user, today: date | None = None) -> StaffScope:
+    """Cài đặt công ty bật / tắt từng nguồn: người mình tuyển (báo đi làm) và người ở nhà máy mình quản lý.
+    `factories` luôn là nhà máy đang quản lý (dùng cho báo đi làm, quyền thêm NLĐ) dù có tắt nguồn QLNM."""
+    from apps.companies.models import CompanySettings
+
     today = today or timezone.localdate()
     scope = StaffScope(factories=managed_factory_ids(company, user, today))
+    cfg = CompanySettings.objects.filter(company=company).values(
+        "staff_see_recruited", "staff_see_managed_factories"
+    ).first() or {"staff_see_recruited": True, "staff_see_managed_factories": True}
+    see_recruited, see_managed = cfg["staff_see_recruited"], cfg["staff_see_managed_factories"]
+    if not (see_recruited or see_managed):
+        return scope
+    managed_factories = scope.factories if see_managed else set()
 
-    visible = Q(recruiter_staff=user)
-    if scope.factories:
+    visible = Q(recruiter_staff=user) if see_recruited else Q(pk__in=[])
+    if managed_factories:
         visible |= (
-            Q(factory_id__in=scope.factories, join_date__lte=today)
+            Q(factory_id__in=managed_factories, join_date__lte=today)
             & (Q(leave_date__isnull=True) | Q(leave_date__gte=today - timedelta(days=SCOPE_WINDOW_DAYS)))
         )
     rows = EmploymentHistory.objects.filter(company=company).filter(visible).values(
@@ -87,8 +98,11 @@ def staff_scope(company, user, today: date | None = None) -> StaffScope:
     cutoff = today - timedelta(days=SCOPE_WINDOW_DAYS)
     for worker_id, histories in by_worker.items():
         histories.sort(key=_recency_key, reverse=True)
-        recent_mine = {h["id"] for h in histories[:RECENT_RECRUITER_HISTORY_LIMIT] if h["recruiter_staff_id"] == user.id}
-        managed = [h for h in histories if h["factory_id"] in scope.factories]
+        recent_mine = (
+            {h["id"] for h in histories[:RECENT_RECRUITER_HISTORY_LIMIT] if h["recruiter_staff_id"] == user.id}
+            if see_recruited else set()
+        )
+        managed = [h for h in histories if h["factory_id"] in managed_factories]
 
         in_scope = bool(recent_mine)
         if not in_scope and managed:

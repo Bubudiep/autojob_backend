@@ -213,6 +213,13 @@ class CompanySettings(TenantModel):
         "Staff báo đi làm ở", max_length=20, default="assigned",
         choices=[("assigned", "Nhà máy mình quản lý"), ("all", "Mọi nhà máy")],
     )
+    worker_create_managers_only = models.BooleanField(
+        "Chỉ QLNM được thêm người lao động", default=False,
+        help_text="Bật: nhân viên chỉ thêm được NLĐ khi đang quản lý ít nhất 1 nhà máy (chủ / quản trị vẫn thêm được).",
+    )
+    # Phạm vi xem của nhân viên (AJ-205): người mình tuyển / báo đi làm, người ở nhà máy mình quản lý
+    staff_see_recruited = models.BooleanField("Nhân viên xem người mình tuyển", default=True)
+    staff_see_managed_factories = models.BooleanField("Nhân viên xem người ở nhà máy mình quản lý", default=True)
     extra = models.JSONField(null=True, blank=True)
 
     class Meta:
