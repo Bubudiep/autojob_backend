@@ -94,7 +94,19 @@ DATABASES = {
         default="postgres://autojob:autojob@localhost:5432/autojob",
     )
 }
-DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
+# Pool kết nối psycopg (Django ≥ 5.1). Chạy ASGI, mỗi thread giữ 1 kết nối riêng nếu dùng CONN_MAX_AGE
+# → dồn tới max_connections của Postgres (đo được: 95 kết nối idle, request trả 503). Pool giới hạn mỗi
+# tiến trình ≤ DB_POOL_MAX_SIZE kết nối và dùng lại; bật pool thì CONN_MAX_AGE phải = 0.
+DB_POOL_MAX_SIZE = env.int("DB_POOL_MAX_SIZE", default=10)
+if DB_POOL_MAX_SIZE > 0 and DATABASES["default"]["ENGINE"].endswith("postgresql"):
+    DATABASES["default"]["CONN_MAX_AGE"] = 0
+    DATABASES["default"].setdefault("OPTIONS", {})["pool"] = {
+        "min_size": env.int("DB_POOL_MIN_SIZE", default=2),
+        "max_size": DB_POOL_MAX_SIZE,
+        "timeout": env.int("DB_POOL_TIMEOUT", default=10),
+    }
+else:
+    DATABASES["default"]["CONN_MAX_AGE"] = env.int("DB_CONN_MAX_AGE", default=60)
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # --- Auth -----------------------------------------------------------------

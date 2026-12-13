@@ -20,7 +20,7 @@ daphne==4.2.3
 channels-redis==4.3.0
 # Server production: nhiều worker (daphne chỉ 1 tiến trình). Dev vẫn dùng runserver (daphne).
 uvicorn[standard]==0.56.0
-psycopg[binary]==3.3.10
+psycopg[binary,pool]==3.3.10
 cryptography==51.0.1
 Pillow==13.0.0
 openpyxl==3.1.5
