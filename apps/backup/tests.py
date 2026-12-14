@@ -107,7 +107,7 @@ class BackupRestoreTests(TestCase):
         staff = User.objects.create_user("st", "x-pass-123", company=self.company, role="staff")
         self.assertEqual(self.export(user=staff).status_code, 403)
         self.assertEqual(self.export(user=self.worker_user).status_code, 403)
-        self.assertEqual(self.export(password="ngan").status_code, 400)
+        self.assertEqual(self.export(password="abc").status_code, 400)
 
     def test_wrong_password_and_other_company(self):
         blob = b"".join(self.export().streaming_content)

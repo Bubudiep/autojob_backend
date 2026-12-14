@@ -19,10 +19,22 @@ class PublicCompanySerializer(serializers.ModelSerializer):
     logo_url = serializers.SerializerMethodField()
     avatar_url = serializers.SerializerMethodField()
     background_url = serializers.SerializerMethodField()
+    slogan = serializers.SerializerMethodField()
+    about = serializers.SerializerMethodField()
 
     class Meta:
         model = Company
-        fields = ("code", "name", "short_name", "primary_color", "logo_url", "avatar_url", "background_url")
+        fields = ("code", "name", "short_name", "primary_color", "logo_url", "avatar_url", "background_url",
+                  "slogan", "about")
+
+    def get_slogan(self, obj):
+        settings = getattr(obj, "settings", None)
+        return settings.slogan if settings else ""
+
+    def get_about(self, obj):
+        """Giới thiệu: công ty tự ghi trong Cài đặt, trống thì lấy mô tả do quản trị nền tảng nhập."""
+        settings = getattr(obj, "settings", None)
+        return (settings.about if settings else "").strip() or obj.description.strip()
 
     def get_logo_url(self, obj):
         return branding_url(self.context.get("request"), obj, "logo")

@@ -1181,6 +1181,54 @@ class UidTests(TmpMediaMixin, TestCase):
         self.assertEqual([h.status_code for h in (h1, h2, h3)], [201] * 3, (h1.data, h2.data, h3.data))
         self.assertEqual([h["uid"] for h in (h1.data, h2.data, h3.data)], ["HL26080001", "HL26080002", "HL26090001"])
 
+    def test_public_company_slogan_and_about(self):
+        from apps.companies.models import CompanySettings
+
+        c = Company.objects.create(code="br", name="BR", description="Mô tả nền tảng")
+        url = "/api/public/companies/br/"
+        data = APIClient().get(url).data  # chưa có dòng cài đặt
+        self.assertEqual((data["slogan"], data["about"]), ("", "Mô tả nền tảng"))
+        CompanySettings.objects.create(company=c, slogan="Vững tâm", about="Tự giới thiệu")
+        data = APIClient().get(url).data
+        self.assertEqual((data["slogan"], data["about"]), ("Vững tâm", "Tự giới thiệu"))
+        self.assertNotIn("api_key", data)
+
+    def test_change_prefix_for_existing_workers(self):
+        from apps.audit.models import StaffActionLog
+        from apps.companies.models import CompanySettings
+
+        c = Company.objects.create(code="hl", name="HL")
+        other = Company.objects.create(code="hl2", name="HL2")
+        CompanySettings.objects.create(company=c, account_code_prefix="HLP")
+        admin = User.objects.create_user("ad", "x", company=c, role="admin")
+        staff = User.objects.create_user("st", "x", company=c, role="staff")
+        # HL = mã công ty (tiền tố mặc định trước đây), HLP = đang dùng, AB000001 đã có sẵn, DM/X nhập tay
+        ids = {u: Worker.objects.create(company=c, full_name=u, uid=u, employee_code="NV1").pk
+               for u in ("HL000001", "HL000002", "HLP000002", "HLP000003", "AB000001", "DM001", "X000009")}
+        outside = Worker.objects.create(company=other, full_name="N", uid="HL000001")
+        uid = lambda key: Worker.objects.get(pk=ids[key]).uid  # noqa: E731
+        api, url = client_for(admin, c), "/api/settings/"
+
+        self.assertEqual(client_for(staff, c).get(f"{url}prefix-preview/", {"prefix": "AB"}).status_code, 403)
+        p = api.get(f"{url}prefix-preview/", {"prefix": "ab"}).data
+        self.assertEqual((p["prefix"], p["count"], p["renumbered"]), ("AB", 4, 2))
+        self.assertEqual(uid("HL000001"), "HL000001")  # xem trước không ghi
+
+        # Không chọn áp dụng → chỉ đổi cài đặt
+        self.assertEqual(api.patch(url, {"account_code_prefix": "ZZ"}, format="json").status_code, 200)
+        self.assertEqual(uid("HLP000003"), "HLP000003")
+        api.patch(url, {"account_code_prefix": "HLP"}, format="json")
+
+        r = api.patch(url, {"account_code_prefix": "ab", "apply_prefix_to_workers": True}, format="json")
+        self.assertEqual((r.status_code, r.data["account_code_prefix"]), (200, "ab"))
+        self.assertEqual([uid(k) for k in ids],
+                         ["AB000004", "AB000002", "AB000005", "AB000003", "AB000001", "DM001", "X000009"])
+        outside.refresh_from_db()
+        self.assertEqual(outside.uid, "HL000001")
+        self.assertEqual(Worker.objects.filter(company=c, employee_code="NV1").count(), 7)
+        self.assertEqual(StaffActionLog.objects.get(company=c, target_collection="workers").after["workers"], 4)
+        self.assertEqual(api.post("/api/workers/", {"full_name": "Mới"}, format="json").data["uid"], "AB000006")
+
 
 class PermissionMatrixTests(TmpMediaMixin, TestCase):
     """AJ-603: rà quyền của MỌI resource theo khai báo trong resources.py."""

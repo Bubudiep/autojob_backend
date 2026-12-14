@@ -20,6 +20,7 @@ from .views import (
     DashboardStatsView,
     EmploymentExportView,
     MemberViewSet,
+    PrefixPreviewView,
     QuickWorkerCreateView,
     WorkerCccdImageView,
     WorkerEraseView,
@@ -34,6 +35,7 @@ router.register("trash", DeletedRecordViewSet, basename="trash")
 
 urlpatterns = [
     path("settings/", CompanySettingsView.as_view(), name="company-settings"),
+    path("settings/prefix-preview/", PrefixPreviewView.as_view(), name="settings-prefix-preview"),
     path("settings/plan/", CompanyPlanView.as_view(), name="company-plan"),
     path("dashboard/stats/", DashboardStatsView.as_view(), name="dashboard-stats"),
     path("dashboard/workforce/", WorkforceChecksView.as_view(), name="dashboard-workforce"),

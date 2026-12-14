@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 MAGIC = b"AUTOJOB-BACKUP-1\n"
 CHUNK = 1024 * 1024
-MIN_PASSWORD = 8
+MIN_PASSWORD = 4
 
 
 class BackupDecryptError(Exception):

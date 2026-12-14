@@ -19,6 +19,7 @@ from apps.companies.models import CompanySettings
 from apps.companies.serializers import CompanyFileSerializer
 from apps.companies.tenancy import HasCompanyAccess
 from apps.companies.uid import allocate as allocate_uid
+from apps.companies.uid import company_prefix, normalize_prefix, plan_worker_prefix
 from apps.companies.views import CompanyFileViewSet
 from apps.console.serializers import AccountSerializer
 from apps.core.throttles import heavy_throttles
@@ -340,8 +341,63 @@ class CompanySettingsView(APIView):
             raise PermissionDenied("Chỉ quản trị mới sửa được cài đặt.")
         ser = CompanySettingsSerializer(self._get(request), data=request.data, partial=True, context={"request": request})
         ser.is_valid(raise_exception=True)
-        ser.save()
+        with transaction.atomic():
+            if request.data.get("apply_prefix_to_workers") is True and "account_code_prefix" in ser.validated_data:
+                self._apply_prefix(request, ser.validated_data["account_code_prefix"])
+            ser.save()
         return Response(ser.data)
+
+    @staticmethod
+    def _apply_prefix(request, value: str) -> None:
+        """Đổi tiền tố UID của NLĐ hiện có. Chạy trước khi lưu cài đặt để còn biết tiền tố cũ."""
+        from apps.audit.models import StaffActionLog
+
+        from .signals import emit
+
+        company = request.company
+        CompanySettings.objects.select_for_update().get(company=company)
+        try:
+            plan = plan_worker_prefix(company, value)
+        except ValueError as e:
+            raise ValidationError({"account_code_prefix": str(e)}) from e
+        if not plan:
+            return
+        new, renumbered = normalize_prefix(company, value), []
+        now = timezone.now()
+        for w, uid in plan:
+            if w.uid.strip()[-6:] != uid[-6:]:
+                renumbered.append([w.uid, uid])
+            w.uid, w.updated_at = uid, now
+        Worker.objects.bulk_update([w for w, _ in plan], ["uid", "updated_at"], batch_size=1000)
+        StaffActionLog.objects.create(
+            company=company, actor=request.user, actor_role_snapshot=request.role, target_collection="workers",
+            action=StaffActionLog.Action.UPDATE, before={"prefix": company_prefix(company)},
+            after={"prefix": new, "workers": len(plan), "renumbered": renumbered},
+            note=f"Đổi tiền tố UID sang {new} cho {len(plan)} người lao động",
+        )
+        emit(plan[0][0], "updated")  # 1 sự kiện là đủ để các máy khác tải lại danh sách
+
+
+class PrefixPreviewView(APIView):
+    """GET /api/settings/prefix-preview/?prefix= — bao nhiêu NLĐ sẽ đổi UID nếu áp dụng tiền tố mới."""
+
+    permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
+    required_apps = RESOURCE_APPS["settings"]
+
+    def get(self, request):
+        if not is_company_admin(request):
+            raise PermissionDenied("Chỉ quản trị mới sửa được cài đặt.")
+        prefix = request.query_params.get("prefix", "")
+        try:
+            plan = plan_worker_prefix(request.company, prefix)
+        except ValueError as e:
+            raise ValidationError({"account_code_prefix": str(e)}) from e
+        return Response({
+            "prefix": normalize_prefix(request.company, prefix),
+            "count": len(plan),
+            "renumbered": sum(w.uid.strip()[-6:] != uid[-6:] for w, uid in plan),
+            "samples": [{"from": w.uid, "to": uid} for w, uid in plan[:3]],
+        })
 
 
 def _plan_dict(plan) -> dict:

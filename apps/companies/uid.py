@@ -18,8 +18,52 @@ from .models import CompanySettings, UidCounter
 
 def company_prefix(company) -> str:
     settings = CompanySettings.objects.filter(company=company).first()
-    prefix = (settings.account_code_prefix if settings else "") or company.code
+    return normalize_prefix(company, settings.account_code_prefix if settings else "")
+
+
+def normalize_prefix(company, value: str) -> str:
+    prefix = (value or "").strip() or company.code
     return re.sub(r"[^A-Z0-9]", "", prefix.upper()) or "TEMP"
+
+
+def plan_worker_prefix(company, new_value: str) -> list:
+    """NLĐ cần đổi UID nếu dùng tiền tố `new_value`: [(worker, uid mới)], chưa ghi gì.
+
+    Chỉ đụng mã do hệ thống cấp (<tiền tố từng dùng><6 số>); mã nhập tay / import kiểu khác giữ nguyên.
+    Giữ nguyên phần số; số đã có người dùng ở tiền tố mới thì cấp số tiếp theo.
+    """
+    from apps.workforce.models import Worker
+
+    new = normalize_prefix(company, new_value)
+    known = {company_prefix(company), normalize_prefix(company, "")}
+    known.update(UidCounter.objects.filter(company=company, counter_type=UidCounter.CounterType.USER)
+                 .exclude(prefix="").values_list("prefix", flat=True))
+    known.discard(new)
+    if not known:
+        return []
+    old_pattern = re.compile(rf"^(?:{'|'.join(re.escape(p) for p in sorted(known))})(\d{{6}})$")
+    new_pattern = re.compile(rf"^{re.escape(new)}(\d{{6}})$")
+
+    todo, used = [], set()
+    for w in Worker.objects.filter(company=company).exclude(uid="").only("id", "uid", "company_id", "user_id").order_by("uid", "id"):
+        uid = w.uid.strip().upper()
+        if m := new_pattern.match(uid):
+            used.add(int(m.group(1)))
+        elif m := old_pattern.match(uid):
+            todo.append((w, int(m.group(1))))
+
+    counter = UidCounter.objects.filter(company=company, counter_key=f"{company.pk}:user:{new}").first()
+    last = max([counter.current_value if counter else 0, *used, *(n for _, n in todo)])
+    out = []
+    for w, number in todo:
+        if number in used:
+            last += 1
+            number = last
+            if number >= 10 ** 6:
+                raise ValueError(f"Hết mã UID cho tiền tố {new}")
+        used.add(number)
+        out.append((w, f"{new}{number:06d}"))
+    return out
 
 
 def _scan_max(qs, pattern: re.Pattern) -> int:

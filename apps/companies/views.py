@@ -99,13 +99,13 @@ class CompanyFileViewSet(
 
 # --- Công khai (trang đăng nhập cần biết tên / logo công ty) -------------------
 class PublicCompanyView(APIView):
-    """GET /api/public/companies/<code>/ → tên, logo, ảnh nền (không lộ api_key)."""
+    """GET /api/public/companies/<code>/ → tên, khẩu hiệu, giới thiệu, logo, ảnh nền (không lộ api_key)."""
 
     permission_classes = [AllowAny]
     authentication_classes = []
 
     def get(self, request, code):
-        company = Company.objects.filter(code=code.lower(), is_active=True).first()
+        company = Company.objects.select_related("settings").filter(code=code.lower(), is_active=True).first()
         if company is None:
             raise Http404("Không tìm thấy công ty.")
         return Response(PublicCompanySerializer(company, context={"request": request}).data)
