@@ -1742,6 +1742,71 @@ class WorkforceChecksTests(TestCase):
         self.assertEqual(client_for(worker, c).get("/api/dashboard/workforce/").status_code, 403)
 
 
+class RecruiterReportTests(TestCase):
+    """Báo cáo tháng này của người tuyển: đang làm / mới / chuyển công ty / đi làm lại."""
+
+    URL = "/api/dashboard/my-report/"
+
+    def setUp(self):
+        self.c = Company.objects.create(code="rr", name="RR")
+        self.staff = User.objects.create_user("st", "x", company=self.c, role="staff")
+        self.other = User.objects.create_user("st2", "x", company=self.c, role="staff")
+        self.f1 = Factory.objects.create(company=self.c, name="F1")
+        self.f2 = Factory.objects.create(company=self.c, name="F2")
+
+    def worker(self, name, *histories):
+        w = Worker.objects.create(company=self.c, full_name=name)
+        for factory, join, leave, recruiter in histories:
+            EmploymentHistory.objects.create(company=self.c, worker=w, factory=factory, join_date=join, leave_date=leave,
+                                             status="left" if leave else "working", recruiter_staff=recruiter)
+        return w
+
+    def names(self, today):
+        from apps.workforce import recruiter_report
+
+        return {k: sorted(r["full_name"] for r in v)
+                for k, v in recruiter_report.build(self.c, self.staff, today).items()}
+
+    def test_kinds(self):
+        me, other, f1, f2 = self.staff, self.other, self.f1, self.f2
+        old, left = date(2026, 5, 1), date(2026, 8, 1)
+        self.worker("Cũ đang làm", (f1, old, None, me))
+        self.worker("Mới", (f1, date(2026, 12, 1), None, me))
+        self.worker("Mới đã nghỉ", (f1, date(2026, 12, 2), date(2026, 12, 5), me))
+        # lần trước do người khác tuyển vẫn tính là người cũ
+        self.worker("Chuyển", (f1, old, left, other), (f2, date(2026, 12, 3), None, me))
+        self.worker("Đi làm lại", (f1, old, left, me), (f1, date(2026, 12, 4), None, me))
+        # F1 → F2 → F1: quay lại nhà máy từng làm
+        self.worker("Vòng về", (f1, old, left, me), (f2, date(2026, 9, 1), date(2026, 10, 1), me),
+                    (f1, date(2026, 12, 4), None, me))
+        # trong cùng tháng: vào mới F1 rồi chuyển F2 → có ở cả hai, đang làm chỉ 1 lần
+        self.worker("Mới rồi chuyển", (f1, date(2026, 12, 1), date(2026, 12, 6), me), (f2, date(2026, 12, 7), None, me))
+        self.worker("Người khác tuyển", (f1, date(2026, 12, 1), None, other))
+        self.worker("Tháng trước", (f1, date(2026, 11, 30), date(2026, 12, 1), me))
+        self.worker("Chưa tới ngày", (f1, date(2026, 12, 20), None, me))
+        self.assertEqual(self.names(date(2026, 12, 14)), {
+            "working": sorted(["Cũ đang làm", "Mới", "Chuyển", "Đi làm lại", "Vòng về", "Mới rồi chuyển"]),
+            "new": sorted(["Mới", "Mới đã nghỉ", "Mới rồi chuyển"]),
+            "transferred": sorted(["Chuyển", "Mới rồi chuyển"]),
+            "returned": sorted(["Đi làm lại", "Vòng về"]),
+        })
+
+    def test_api(self):
+        api = client_for(self.staff, self.c)
+        self.assertEqual(api.get(self.URL).data, {"is_recruiter": False})
+        self.worker("Mới", (self.f1, timezone.localdate(), None, self.staff))
+        data = api.get(self.URL).data
+        self.assertEqual(data["counts"], {"working": 1, "new": 1, "transferred": 0, "returned": 0})
+        self.assertEqual(data["rows"]["new"][0]["full_name"], "Mới")
+        # công ty không cho staff xem người mình tuyển → chỉ còn con số
+        CompanySettings.objects.update_or_create(company=self.c, defaults={"staff_see_recruited": False})
+        data = api.get(self.URL).data
+        self.assertEqual((data["counts"]["new"], data["rows"]), (1, None))
+        self.assertEqual(client_for(self.other, self.c).get(self.URL).data, {"is_recruiter": False})
+        worker = User.objects.create_user("w", "x", company=self.c, role="worker")
+        self.assertEqual(client_for(worker, self.c).get(self.URL).status_code, 403)
+
+
 class EmploymentExportTests(TmpMediaMixin, TestCase):
     """AJ-503: xuất Excel lịch sử đi làm, lọc + phạm vi staff như bản gốc."""
 

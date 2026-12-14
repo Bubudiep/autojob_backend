@@ -28,6 +28,7 @@ from apps.modules.access import RESOURCE_APPS, AppEnabled
 from apps.payroll.models import Advance, SalaryHold
 from apps.trash.services import move_to_trash
 from apps.workforce import checks as workforce_checks
+from apps.workforce import recruiter_report
 from apps.workforce.models import CccdVersion, EmploymentHistory, Worker
 from apps.workforce.scope import request_staff_scope
 
@@ -725,6 +726,35 @@ class WorkforceChecksView(APIView):
             histories = histories.filter(id__in=request_staff_scope(request).histories)
         offset = -1 if request.query_params.get("month") == "previous" else 0
         return Response(workforce_checks.build(histories, timezone.localdate(), offset))
+
+
+class RecruiterReportView(APIView):
+    """GET /api/dashboard/my-report/ — báo cáo tháng này của người đang đăng nhập với vai trò người tuyển.
+
+    Chưa từng tuyển ai → is_recruiter = false. Công ty tắt "Nhân viên xem người mình tuyển" → staff chỉ nhận
+    con số, không có danh sách tên."""
+
+    permission_classes = [IsAuthenticated, HasCompanyAccess, AppEnabled]
+    required_apps = RESOURCE_APPS["employment-histories"]
+
+    def get(self, request):
+        if request.role == Account.Role.WORKER:
+            raise PermissionDenied("Chỉ nhân viên / quản trị xem được.")
+        today = timezone.localdate()
+        if not recruiter_report.is_recruiter(request.company, request.user):
+            return Response({"is_recruiter": False})
+        rows = recruiter_report.build(request.company, request.user, today)
+        show_names = True
+        if request.role == Account.Role.STAFF:
+            settings = CompanySettings.objects.filter(company=request.company).first()
+            show_names = settings is None or settings.staff_see_recruited
+        return Response({
+            "is_recruiter": True,
+            "month": today.strftime("%Y-%m"),
+            "counts": {kind: len(items) for kind, items in rows.items()},
+            "rows": rows if show_names else None,
+        })
+
 
 class EmploymentExportView(APIView):
     """POST /api/exports/employment/ — AJ-503: xuất Excel lịch sử đi làm (bản gốc /api/staff/export).
