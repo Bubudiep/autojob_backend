@@ -16,6 +16,7 @@ THEME_DEFAULTS = {
     "font": "be-vietnam-pro",  # be-vietnam-pro | inter | system
     "density": "compact",   # compact | comfortable
     "page_bg": "#f7f8f9",   # nền vùng nội dung
+    "style": "classic",     # classic | glass — glass chỉ khi gói có tính năng liquid_glass
 }
 
 THEME_CHOICES = {
@@ -23,6 +24,7 @@ THEME_CHOICES = {
     "radius": ("sharp", "default", "round"),
     "font": ("be-vietnam-pro", "inter", "system"),
     "density": ("compact", "comfortable"),
+    "style": ("classic", "glass"),
 }
 COLOR_KEYS = ("primary", "page_bg")
 
@@ -53,8 +55,16 @@ def validate_theme(value):
 
 
 def effective_theme(company) -> dict:
+    """Theme công ty đang dùng. Kiểu giao diện: gói có Liquid Glass thì mặc định glass (quản trị có thể chọn lại
+    classic); gói không có hoặc đã hết hạn thì luôn classic, dù theme đã lưu là glass."""
+    from .features import has_feature
+
     theme = dict(THEME_DEFAULTS)
     if company.primary_color and HEX.match(company.primary_color):
         theme["primary"] = company.primary_color.lower()
     theme.update({k: v for k, v in (company.theme or {}).items() if k in THEME_DEFAULTS and v})
+    if not has_feature(company, "liquid_glass"):
+        theme["style"] = "classic"
+    elif not (company.theme or {}).get("style"):
+        theme["style"] = "glass"
     return theme

@@ -2,6 +2,7 @@ from django.contrib.auth.password_validation import validate_password
 from rest_framework import serializers
 
 from apps.accounts.models import Profile, User
+from apps.companies.features import PLAN_FEATURES, company_features
 from apps.companies.models import Company, Plan
 from apps.companies.serializers import branding_url
 from apps.companies.theme import effective_theme, validate_theme
@@ -9,11 +10,29 @@ from apps.core.uploads import prepare_upload
 
 
 class PlanSerializer(serializers.ModelSerializer):
+    """Tính năng hệ thống (PLAN_FEATURES) đọc / ghi qua ô tích feature_<mã>; các dòng tự do khác trong features giữ nguyên."""
+
     companies_count = serializers.IntegerField(read_only=True, default=0)
 
     class Meta:
         model = Plan
         fields = "__all__"
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        for code in PLAN_FEATURES:
+            data[f"feature_{code}"] = code in (instance.features or [])
+        return data
+
+    def to_internal_value(self, data):
+        flags = {code: data.get(f"feature_{code}") for code in PLAN_FEATURES if f"feature_{code}" in data}
+        value = super().to_internal_value(data)
+        if flags:
+            current = value.get("features", self.instance.features if self.instance else []) or []
+            features = [f for f in current if f not in flags]
+            features += [code for code, on in flags.items() if on in (True, "true", "1", 1)]
+            value["features"] = features
+        return value
 
 
 class CompanySerializer(serializers.ModelSerializer):
@@ -36,12 +55,13 @@ class CompanySerializer(serializers.ModelSerializer):
     avatar = serializers.ImageField(write_only=True, required=False, allow_null=True)
     background = serializers.ImageField(write_only=True, required=False, allow_null=True)
     effective_theme = serializers.SerializerMethodField()
+    features = serializers.SerializerMethodField()
 
     class Meta:
         model = Company
         fields = (
             "id", "code", "api_key", "name", "short_name", "tax_code", "representative", "address", "phone",
-            "email", "website", "description", "primary_color", "theme", "effective_theme",
+            "email", "website", "description", "primary_color", "theme", "effective_theme", "features",
             "logo", "avatar", "background", "logo_url", "avatar_url", "background_url",
             "plan", "plan_name", "plan_started_at", "plan_expires_at",
             "max_users_override", "max_storage_mb_override", "max_users", "max_storage_bytes",
@@ -65,6 +85,9 @@ class CompanySerializer(serializers.ModelSerializer):
 
     def get_effective_theme(self, obj):
         return effective_theme(obj)
+
+    def get_features(self, obj):
+        return company_features(obj)
 
     def validate_theme(self, value):
         return validate_theme(value)

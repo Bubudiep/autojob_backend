@@ -15,6 +15,7 @@ from apps.accounts.models import User as Account
 from apps.approvals.models import ApprovalRequest
 from apps.audit.personal_data import ERASED_NAME, delete_company_file, erase_worker, log_access
 from apps.audit.recorder import record
+from apps.companies.features import feature_labels
 from apps.companies.models import CompanySettings
 from apps.companies.serializers import CompanyFileSerializer
 from apps.companies.tenancy import HasCompanyAccess
@@ -403,7 +404,7 @@ class PrefixPreviewView(APIView):
 
 def _plan_dict(plan) -> dict:
     return {"id": plan.pk, "code": plan.code, "name": plan.name, "description": plan.description,
-            "price_per_month": int(plan.price_per_month), "features": plan.features or [],
+            "price_per_month": int(plan.price_per_month), "features": feature_labels(plan.features),
             "max_users": plan.max_users, "max_workers": plan.max_workers, "max_factories": plan.max_factories,
             "max_partners": plan.max_partners,
             "max_storage_bytes": plan.max_storage_mb * 1024 * 1024 if plan.max_storage_mb is not None else None}

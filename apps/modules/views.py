@@ -5,6 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.companies.features import company_features
 from apps.companies.models import Company
 from apps.companies.serializers import MyCompanySerializer
 from apps.companies.tenancy import HasCompanyAccess
@@ -26,6 +27,7 @@ class WorkspaceView(APIView):
         return Response({
             "company": MyCompanySerializer(company, context={"request": request}).data,
             "theme": effective_theme(company),
+            "features": company_features(company),
             "apps": workspace_apps(company, request.role),
         })
 

@@ -518,6 +518,46 @@ class WorkspaceAppsTests(TmpMediaMixin, TestCase):
         bad = c.patch(f"/api/console/companies/{self.company.id}/", {"theme": {"sidebar": "pink"}}, format="json")
         self.assertEqual(bad.status_code, 400)
 
+    def test_liquid_glass_follows_plan(self):
+        """Giao diện Liquid Glass: chỉ gói có tính năng liquid_glass, còn hạn; quản trị chọn lại giao diện thường được."""
+        root = client_for(self.root)
+        style = lambda: self.keys(self.admin)[1]["theme"]["style"]  # noqa: E731
+        self.assertEqual(style(), "classic")
+        # gói không có tính năng: lưu glass cũng không áp
+        root.patch(f"/api/console/companies/{self.company.id}/", {"theme": {"style": "glass"}}, format="json")
+        self.assertEqual(style(), "classic")
+        premium = Plan.objects.get(code="premium")  # migration tạo sẵn, ngừng bán
+        self.assertEqual((premium.features, premium.is_active), (["liquid_glass"], False))
+        self.company.plan = premium
+        self.company.save()
+        self.assertEqual(style(), "glass")
+        self.assertEqual(self.keys(self.admin)[1]["features"], ["liquid_glass"])
+        root.patch(f"/api/console/companies/{self.company.id}/", {"theme": {"style": "classic"}}, format="json")
+        self.assertEqual(style(), "classic")
+        root.patch(f"/api/console/companies/{self.company.id}/", {"theme": {}}, format="json")
+        self.assertEqual(style(), "glass")  # để trống = mặc định của gói
+        self.company.plan_expires_at = timezone.localdate() - timedelta(days=1)
+        self.company.save()  # hết hạn: API công ty bị khoá, theme tính ra cũng về giao diện thường
+        from apps.companies.theme import effective_theme
+
+        self.assertEqual(effective_theme(self.company)["style"], "classic")
+        bad = root.patch(f"/api/console/companies/{self.company.id}/", {"theme": {"style": "neon"}}, format="json")
+        self.assertEqual(bad.status_code, 400)
+
+    def test_plan_feature_checkboxes(self):
+        root = client_for(self.root)
+        plan = Plan.objects.create(code="x", name="X", features=["Hỗ trợ 24/7"])
+        url = f"/api/console/plans/{plan.id}/"
+        self.assertFalse(root.get(url).data["feature_liquid_glass"])
+        res = root.patch(url, {"feature_liquid_glass": True, "feature_desktop_client": False}, format="json")
+        self.assertEqual(res.status_code, 200, res.data)
+        plan.refresh_from_db()
+        self.assertEqual(plan.features, ["Hỗ trợ 24/7", "liquid_glass"])
+        self.assertTrue(res.data["feature_liquid_glass"])
+        root.patch(url, {"feature_liquid_glass": False}, format="json")
+        plan.refresh_from_db()
+        self.assertEqual(plan.features, ["Hỗ trợ 24/7"])
+
     def test_catalog_crud_only_platform_admin(self):
         self.assertEqual(client_for(self.admin).get("/api/console/apps/").status_code, 403)
         c = client_for(self.root)
